@@ -75,10 +75,18 @@ namespace CodexQuotaMonitor
             {
                 QuotaSnapshot snapshot = service.FetchAsync().GetAwaiter().GetResult();
                 report["ok"] = true;
-                report["remainingPercent"] = snapshot.RemainingPercent;
                 report["plan"] = snapshot.Plan;
-                report["window"] = snapshot.WindowLabel;
-                report["hasResetTime"] = snapshot.ResetsAt.HasValue;
+                if (snapshot.IsBalance)
+                {
+                    report["balance"] = snapshot.BalanceAmount;
+                    report["unit"] = snapshot.BalanceUnit;
+                }
+                else
+                {
+                    report["remainingPercent"] = snapshot.RemainingPercent;
+                    report["window"] = snapshot.WindowLabel;
+                    report["hasResetTime"] = snapshot.ResetsAt.HasValue;
+                }
             }
             catch (Exception ex)
             {
@@ -139,6 +147,7 @@ namespace CodexQuotaMonitor
         private readonly CheckBox _trayToggle;
         private readonly Button _autoStartButton;
         private readonly Button _silentStartButton;
+        private readonly Button _balanceSettingsButton;
         private readonly TextBox _feishuWebhookBox;
         private readonly Label _feishuStatusLabel;
         private readonly Button _saveFeishuButton;
@@ -360,7 +369,7 @@ namespace CodexQuotaMonitor
             _quotaModeBox = new ComboBox();
             _quotaModeBox.DropDownStyle = ComboBoxStyle.DropDownList;
             _quotaModeBox.Location = new Point(122, 225);
-            _quotaModeBox.Size = new Size(250, 28);
+            _quotaModeBox.Size = new Size(160, 28);
             _quotaModeBox.Items.AddRange(QuotaModeLabels);
             _quotaModeBox.SelectedIndexChanged += delegate
             {
@@ -368,6 +377,15 @@ namespace CodexQuotaMonitor
                     ChangeQuotaMode(QuotaModes[_quotaModeBox.SelectedIndex]);
             };
             settings.Controls.Add(_quotaModeBox);
+
+            _balanceSettingsButton = new Button();
+            _balanceSettingsButton.Text = "中转余额";
+            _balanceSettingsButton.FlatStyle = FlatStyle.Flat;
+            _balanceSettingsButton.FlatAppearance.BorderColor = Color.FromArgb(199, 207, 219);
+            _balanceSettingsButton.Location = new Point(290, 225);
+            _balanceSettingsButton.Size = new Size(82, 28);
+            _balanceSettingsButton.Click += delegate { ShowThirdPartyBalanceSettings(); };
+            settings.Controls.Add(_balanceSettingsButton);
 
             Label intervalLabel = new Label();
             intervalLabel.Text = "刷新间隔（秒）";
@@ -459,7 +477,7 @@ namespace CodexQuotaMonitor
             {
                 if (e.Button == MouseButtons.Left) ShowWindow();
             };
-            UpdateTrayIcon(null);
+            UpdateTrayIcon(null, null);
             UpdateStartupControls();
 
             _refreshTimer = new System.Windows.Forms.Timer();
@@ -612,12 +630,25 @@ namespace CodexQuotaMonitor
 
         private void DisplaySelectedQuota()
         {
-            try { ApplySnapshot(CodexDataService.SelectSnapshot(_lastSnapshot, _quotaMode)); }
+            try
+            {
+                ApplySnapshot(_lastSnapshot.IsBalance
+                    ? _lastSnapshot
+                    : CodexDataService.SelectSnapshot(_lastSnapshot, _quotaMode));
+            }
             catch (InvalidOperationException ex) { ApplyError(ex.Message); }
         }
 
         private void ApplySnapshot(QuotaSnapshot snapshot)
         {
+            if (snapshot.IsBalance)
+            {
+                ApplyBalanceSnapshot(snapshot);
+                return;
+            }
+
+            _quotaRing.DisplayValue = null;
+            _quotaRing.DisplayUnit = null;
             int remaining = snapshot.RemainingPercent;
             Color stateColor = GetStateColor(remaining);
             string status = GetStatusText(remaining);
@@ -635,22 +666,54 @@ namespace CodexQuotaMonitor
             _planLabel.Text = FormatPlan(snapshot.Plan) + " · " + RefreshIntervalDescription();
             _lastUpdatedLabel.Text = "最后更新：" + DateTime.Now.ToString("HH:mm:ss", CultureInfo.CurrentCulture);
 
-            UpdateTrayIcon(remaining);
+            UpdateTrayIcon(remaining, null);
             SetNotifyText("Codex " + snapshot.WindowLabel + "剩余 " + remaining.ToString(CultureInfo.InvariantCulture) + "% · " + snapshot.Email);
+        }
+
+        private void ApplyBalanceSnapshot(QuotaSnapshot snapshot)
+        {
+            string value = ThirdPartyBalanceService.FormatBalance(snapshot.BalanceAmount);
+            Color stateColor = snapshot.BalanceAmount > 10m
+                ? Color.FromArgb(16, 185, 129)
+                : (snapshot.BalanceAmount > 0m ? Color.FromArgb(245, 158, 11) : Color.FromArgb(239, 68, 68));
+
+            _quotaRing.RemainingPercent = null;
+            _quotaRing.DisplayValue = value;
+            _quotaRing.DisplayUnit = snapshot.BalanceUnit + " 余额";
+            _quotaRing.StateColor = stateColor;
+            _accountLabel.Text = snapshot.Email;
+            _statusLabel.Text = snapshot.BalanceAmount > 0m ? "余额可用" : "余额不足";
+            _statusLabel.BackColor = BlendWithWhite(stateColor, 0.84F);
+            _statusLabel.ForeColor = Darken(stateColor, 0.30F);
+            _windowLabel.Text = "第三方 API 账户余额";
+            _resetLabel.Text = "查询方式：" + snapshot.Plan;
+            _planLabel.Text = "第三方 API · " + RefreshIntervalDescription();
+            _lastUpdatedLabel.Text = "最后更新：" + DateTime.Now.ToString("HH:mm:ss", CultureInfo.CurrentCulture);
+
+            UpdateTrayIcon(null, ThirdPartyBalanceService.FormatTrayBalance(snapshot.BalanceAmount), stateColor);
+            SetNotifyText("中转余额 " + value + " " + snapshot.BalanceUnit + " · " + snapshot.Email);
         }
 
         private void ApplyError(string message)
         {
+            CodexProviderConfiguration activeProvider = null;
+            try { activeProvider = CodexProviderConfiguration.Read(); }
+            catch { }
+            bool thirdPartyEnabled = StartupSettings.ReadThirdPartyBalanceSettings().Enabled
+                && activeProvider != null && activeProvider.IsThirdParty;
+
+            _quotaRing.DisplayValue = null;
+            _quotaRing.DisplayUnit = null;
             _quotaRing.RemainingPercent = null;
             _quotaRing.StateColor = Color.FromArgb(148, 163, 184);
             _statusLabel.Text = "暂不可用";
             _statusLabel.BackColor = Color.FromArgb(235, 238, 243);
             _statusLabel.ForeColor = _mutedColor;
-            _windowLabel.Text = "无法读取当前 Codex 额度";
+            _windowLabel.Text = thirdPartyEnabled ? "无法读取第三方 API 余额" : "无法读取当前 Codex 额度";
             _resetLabel.Text = ShortenError(message);
             _lastUpdatedLabel.Text = "刷新失败：" + DateTime.Now.ToString("HH:mm:ss", CultureInfo.CurrentCulture);
-            UpdateTrayIcon(null);
-            SetNotifyText("Codex 额度暂不可用");
+            UpdateTrayIcon(null, null);
+            SetNotifyText(thirdPartyEnabled ? "第三方 API 余额暂不可用" : "Codex 额度暂不可用");
         }
 
         private void SaveFeishuSettings(object sender, EventArgs e)
@@ -704,9 +767,9 @@ namespace CodexQuotaMonitor
             }
         }
 
-        private void UpdateTrayIcon(int? remaining)
+        private void UpdateTrayIcon(int? remaining, string balanceText, Color? balanceColor = null)
         {
-            Icon next = TrayIconFactory.Create(remaining);
+            Icon next = TrayIconFactory.Create(remaining, balanceText, balanceColor);
             Icon previous = _dynamicTrayIcon;
             _dynamicTrayIcon = next;
             _notifyIcon.Icon = next;
@@ -734,6 +797,29 @@ namespace CodexQuotaMonitor
         {
             ShowWindow();
             _feishuWebhookBox.Focus();
+        }
+
+        private void ShowThirdPartyBalanceSettings()
+        {
+            using (ThirdPartyBalanceSettingsDialog dialog = new ThirdPartyBalanceSettingsDialog(
+                StartupSettings.ReadThirdPartyBalanceSettings()))
+            {
+                if (dialog.ShowDialog(this) != DialogResult.OK)
+                {
+                    return;
+                }
+
+                try
+                {
+                    StartupSettings.SaveThirdPartyBalanceSettings(dialog.Settings);
+                    RefreshQuotaAsync();
+                }
+                catch (Exception ex)
+                {
+                    MessageBox.Show(this, "无法保存第三方余额设置：" + ex.Message, "Codex Quota",
+                        MessageBoxButtons.OK, MessageBoxIcon.Error);
+                }
+            }
         }
 
         private void ExitApplication()
@@ -952,6 +1038,9 @@ namespace CodexQuotaMonitor
             }
         }
 
+        public string DisplayValue { get; set; }
+        public string DisplayUnit { get; set; }
+
         public Color StateColor
         {
             get { return _stateColor; }
@@ -997,11 +1086,13 @@ namespace CodexQuotaMonitor
                 }
             }
 
-            string value = _remainingPercent.HasValue
+            string value = DisplayValue ?? (_remainingPercent.HasValue
                 ? _remainingPercent.Value.ToString(CultureInfo.InvariantCulture)
-                : "--";
+                : "--");
 
-            using (Font numberFont = new Font("Segoe UI", 46F * scale, FontStyle.Bold, GraphicsUnit.Pixel))
+            float numberFontSize = DisplayValue == null ? 46F : (value.Length >= 5 ? 31F : 42F);
+            string numberFontFamily = DisplayValue == null ? "Segoe UI" : "Microsoft YaHei UI";
+            using (Font numberFont = new Font(numberFontFamily, numberFontSize * scale, FontStyle.Bold, GraphicsUnit.Pixel))
             using (Font unitFont = new Font("Microsoft YaHei UI", 16F * scale, FontStyle.Regular, GraphicsUnit.Pixel))
             using (Brush textBrush = new SolidBrush(Color.FromArgb(24, 31, 44)))
             using (Brush mutedBrush = new SolidBrush(Color.FromArgb(103, 112, 127)))
@@ -1014,7 +1105,7 @@ namespace CodexQuotaMonitor
                     (Width - numberSize.Width) / 2F,
                     Height / 2F - numberSize.Height * 0.72F);
 
-                string unit = _remainingPercent.HasValue ? "% 剩余" : "等待同步";
+                string unit = DisplayUnit ?? (_remainingPercent.HasValue ? "% 剩余" : "等待同步");
                 SizeF unitSize = e.Graphics.MeasureString(unit, unitFont);
                 e.Graphics.DrawString(
                     unit,
@@ -1033,6 +1124,16 @@ namespace CodexQuotaMonitor
 
         public static Icon Create(int? remainingPercent)
         {
+            return Create(remainingPercent, null, null);
+        }
+
+        public static Icon Create(int? remainingPercent, string balanceText)
+        {
+            return Create(remainingPercent, balanceText, null);
+        }
+
+        public static Icon Create(int? remainingPercent, string balanceText, Color? balanceColor)
+        {
             using (Bitmap bitmap = new Bitmap(64, 64, System.Drawing.Imaging.PixelFormat.Format32bppArgb))
             using (Graphics graphics = Graphics.FromImage(bitmap))
             {
@@ -1042,47 +1143,33 @@ namespace CodexQuotaMonitor
                 graphics.TextRenderingHint = System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
                 graphics.Clear(Color.Transparent);
 
-                Color stateColor = remainingPercent.HasValue
-                    ? GetStateColor(remainingPercent.Value)
-                    : Color.FromArgb(148, 163, 184);
-
-                RectangleF ring = new RectangleF(2.5F, 2.5F, 59F, 59F);
-                using (Brush center = new SolidBrush(Color.FromArgb(31, 41, 55)))
+                if (!string.IsNullOrEmpty(balanceText))
                 {
-                    graphics.FillEllipse(center, 6F, 6F, 52F, 52F);
+                    DrawBalanceBadge(graphics, balanceText,
+                        balanceColor ?? Color.FromArgb(16, 185, 129));
                 }
-
-                using (Pen track = new Pen(Color.FromArgb(176, 184, 196), 4.5F))
-                using (Pen progress = new Pen(stateColor, 4.5F))
+                else
                 {
-                    track.StartCap = LineCap.Round;
-                    track.EndCap = LineCap.Round;
-                    progress.StartCap = LineCap.Round;
-                    progress.EndCap = LineCap.Round;
-                    graphics.DrawEllipse(track, ring);
-
-                    if (remainingPercent.HasValue && remainingPercent.Value > 0)
+                    int? percent = remainingPercent;
+                    Color stateColor = percent.HasValue ? GetStateColor(percent.Value) : Color.FromArgb(148, 163, 184);
+                    RectangleF ring = new RectangleF(2.5F, 2.5F, 59F, 59F);
+                    using (Brush center = new SolidBrush(Color.FromArgb(31, 41, 55)))
+                    using (Pen track = new Pen(Color.FromArgb(176, 184, 196), 4.5F))
+                    using (Pen progress = new Pen(stateColor, 4.5F))
                     {
-                        graphics.DrawArc(progress, ring, -90F, 360F * remainingPercent.Value / 100F);
+                        graphics.FillEllipse(center, 6F, 6F, 52F, 52F);
+                        track.StartCap = LineCap.Round;
+                        track.EndCap = LineCap.Round;
+                        progress.StartCap = LineCap.Round;
+                        progress.EndCap = LineCap.Round;
+                        graphics.DrawEllipse(track, ring);
+                        if (percent.HasValue && percent.Value > 0)
+                            graphics.DrawArc(progress, ring, -90F, 360F * percent.Value / 100F);
                     }
-                }
 
-                string number = remainingPercent.HasValue
-                    ? remainingPercent.Value.ToString(CultureInfo.InvariantCulture)
-                    : "--";
-                float fontSize = number.Length >= 3 ? 28F : (number.Length == 2 ? 35F : 39F);
-                using (Font font = new Font("Segoe UI", fontSize, FontStyle.Bold, GraphicsUnit.Pixel))
-                using (Brush brush = new SolidBrush(Color.White))
-                {
-                    StringFormat format = StringFormat.GenericTypographic;
-                    SizeF size = graphics.MeasureString(number, font, PointF.Empty, format);
-                    graphics.DrawString(
-                        number,
-                        font,
-                        brush,
-                        (64F - size.Width) / 2F,
-                        (64F - size.Height) / 2F - 1F,
-                        format);
+                    string number = percent.HasValue ? percent.Value.ToString(CultureInfo.InvariantCulture) : "--";
+                    float fontSize = number.Length >= 3 ? 20F : (number.Length == 2 ? 22F : 28F);
+                    DrawCenteredText(graphics, number, "Segoe UI", fontSize, new RectangleF(3F, 3F, 58F, 58F));
                 }
 
                 IntPtr handle = bitmap.GetHicon();
@@ -1095,6 +1182,147 @@ namespace CodexQuotaMonitor
                     DestroyIcon(handle);
                 }
             }
+        }
+
+        private static void DrawBalanceBadge(Graphics graphics, string value, Color stateColor)
+        {
+            if (value == "充足" || value == "欠费")
+                DrawOutlinedText(graphics, value, "Microsoft YaHei UI", stateColor, new RectangleF(1F, 1F, 62F, 62F));
+            else
+                DrawPixelDigits(graphics, value, stateColor);
+        }
+
+        private static void DrawPixelDigits(Graphics graphics, string value, Color textColor)
+        {
+            int textWidth = PixelTextWidth(value);
+            const int sideInset = 1;
+            const int availableWidth = 16 - sideInset * 2;
+            float horizontalScale = textWidth > availableWidth ? (float)availableWidth / textWidth : 1F;
+            int columnOffset = sideInset + (availableWidth - Math.Min(textWidth, availableWidth)) / 2;
+            int rowOffset = (16 - 10) / 2;
+            int x = columnOffset;
+            using (Brush fill = new SolidBrush(textColor))
+            {
+                for (int charIndex = 0; charIndex < value.Length; charIndex++)
+                {
+                    string[] rows = PixelGlyph(value[charIndex]);
+                    int glyphWidth = PixelGlyphWidth(value[charIndex]);
+                    for (int row = 0; row < rows.Length; row++)
+                        for (int column = 0; column < glyphWidth; column++)
+                            if (rows[row][column] == '1')
+                            {
+                                int px = (int)((x + column) * horizontalScale * 4F + 0.5F);
+                                int nextPx = (int)((x + column + 1) * horizontalScale * 4F + 0.5F);
+                                int py = (rowOffset + row + (value[charIndex] == '.' ? 2 : 0)) * 4;
+                                graphics.FillRectangle(fill, px, py,
+                                    Math.Max(1, nextPx - px), 4);
+                            }
+
+                    x += glyphWidth;
+                    if (charIndex + 1 < value.Length)
+                        x += PixelGlyphGap(value[charIndex], value[charIndex + 1]);
+                }
+            }
+        }
+
+        private static int PixelTextWidth(string value)
+        {
+            int width = 0;
+            for (int i = 0; i < value.Length; i++)
+            {
+                width += PixelGlyphWidth(value[i]);
+                if (i + 1 < value.Length) width += PixelGlyphGap(value[i], value[i + 1]);
+            }
+            return width;
+        }
+
+        private static int PixelGlyphGap(char left, char right)
+        {
+            return left == '.' || right == '.' ? 0 : 1;
+        }
+
+        private static int PixelGlyphWidth(char value)
+        {
+            return value == '.' ? 1 : 4;
+        }
+
+        private static string[] PixelGlyph(char value)
+        {
+            // 4x10 rows are transcribed from the supplied SVG glyphs.
+            switch (value)
+            {
+                case '0': return new[] { "1111", "1111", "1001", "1001", "1001", "1001", "1001", "1001", "1111", "1111" };
+                case '1': return new[] { "0110", "1110", "1110", "0110", "0110", "0110", "0110", "0110", "1111", "1111" };
+                case '2': return new[] { "1111", "1111", "0011", "0011", "1111", "1111", "1100", "1100", "1111", "1111" };
+                case '3': return new[] { "1111", "1111", "0011", "0011", "1111", "1111", "0011", "0011", "1111", "1111" };
+                case '4': return new[] { "1001", "1001", "1001", "1001", "1111", "1111", "0001", "0001", "0001", "0001" };
+                case '5': return new[] { "1111", "1111", "1000", "1000", "1111", "1111", "0011", "0011", "1111", "1111" };
+                case '6': return new[] { "1111", "1111", "1000", "1000", "1111", "1111", "1001", "1001", "1111", "1111" };
+                case '7': return new[] { "1111", "1111", "0011", "0011", "0011", "0011", "0011", "0011", "0011", "0011" };
+                case '8': return new[] { "1111", "1001", "1001", "1001", "1111", "1111", "1001", "1001", "1001", "1111" };
+                case '9': return new[] { "1111", "1111", "1001", "1001", "1111", "1111", "0001", "0001", "1111", "1111" };
+                case '.': return new[] { "0", "0", "0", "0", "0", "0", "0", "0", "0", "1" };
+                case '-': return new[] { "0000", "0000", "0000", "0000", "1111", "1111", "0000", "0000", "0000", "0000" };
+                default: return new[] { "0000", "0000", "0000", "0000", "0000", "0000", "0000", "0000", "0000", "0000" };
+            }
+        }
+
+        private static void DrawOutlinedText(Graphics graphics, string value, string family, Color textColor, RectangleF bounds)
+        {
+            float size = 56F;
+            Font font = new Font(family, size, FontStyle.Bold, GraphicsUnit.Pixel);
+            try
+            {
+                using (Brush outline = new SolidBrush(Color.FromArgb(230, 15, 23, 42)))
+                using (Brush fill = new SolidBrush(textColor))
+                {
+                    StringFormat format = StringFormat.GenericTypographic;
+                    SizeF measured = graphics.MeasureString(value, font, PointF.Empty, format);
+                    while ((measured.Width > bounds.Width - 4F || measured.Height > bounds.Height - 4F) && size > 20F)
+                    {
+                        size -= 1F;
+                        font.Dispose();
+                        font = new Font(family, size, FontStyle.Bold, GraphicsUnit.Pixel);
+                        measured = graphics.MeasureString(value, font, PointF.Empty, format);
+                    }
+
+                    float x = bounds.X + (bounds.Width - measured.Width) / 2F;
+                    float y = bounds.Y + (bounds.Height - measured.Height) / 2F;
+                    const float stroke = 1.75F;
+                    for (int offsetX = -1; offsetX <= 1; offsetX++)
+                        for (int offsetY = -1; offsetY <= 1; offsetY++)
+                            if (offsetX != 0 || offsetY != 0)
+                                graphics.DrawString(value, font, outline,
+                                    x + offsetX * stroke, y + offsetY * stroke, format);
+                    graphics.DrawString(value, font, fill, x, y, format);
+                }
+            }
+            finally { font.Dispose(); }
+        }
+
+        private static void DrawCenteredText(Graphics graphics, string value, string family, float size, RectangleF bounds)
+        {
+            Font font = new Font(family, size, FontStyle.Bold, GraphicsUnit.Pixel);
+            try
+            {
+                using (Brush brush = new SolidBrush(Color.White))
+                {
+                    StringFormat format = StringFormat.GenericTypographic;
+                    SizeF measured = graphics.MeasureString(value, font, PointF.Empty, format);
+                    while ((measured.Width > bounds.Width || measured.Height > bounds.Height) && size > 15F)
+                    {
+                        size -= 1F;
+                        font.Dispose();
+                        font = new Font(family, size, FontStyle.Bold, GraphicsUnit.Pixel);
+                        measured = graphics.MeasureString(value, font, PointF.Empty, format);
+                    }
+                    graphics.DrawString(value, font, brush,
+                        bounds.X + (bounds.Width - measured.Width) / 2F,
+                        bounds.Y + (bounds.Height - measured.Height) / 2F,
+                        format);
+                }
+            }
+            finally { font.Dispose(); }
         }
 
         private static Color GetStateColor(int value)
@@ -1452,6 +1680,723 @@ namespace CodexQuotaMonitor
             Directory.CreateDirectory(ConfigDirectory);
             File.WriteAllText(SettingsPath, Serializer.Serialize(settings), new UTF8Encoding(false));
         }
+
+        public static ThirdPartyBalanceSettings ReadThirdPartyBalanceSettings()
+        {
+            ThirdPartyBalanceSettings result = new ThirdPartyBalanceSettings();
+            try
+            {
+                object raw;
+                Dictionary<string, object> root = ReadSettings();
+                if (!root.TryGetValue("thirdPartyBalance", out raw)) return result;
+                Dictionary<string, object> saved = raw as Dictionary<string, object>;
+                if (saved == null) return result;
+
+                result.Enabled = ReadBoolean(saved, "enabled", false);
+                result.Mode = ReadString(saved, "mode", "sub2api");
+                result.BaseUrl = ReadString(saved, "baseUrl", "");
+                result.EndpointUrl = ReadString(saved, "endpointUrl", "");
+                result.UserId = ReadString(saved, "userId", "");
+                result.JsonPath = ReadString(saved, "jsonPath", "balance");
+                result.Unit = ReadString(saved, "unit", "USD");
+                result.Secret = UnprotectSecret(ReadString(saved, "secretProtected", ""));
+            }
+            catch
+            {
+                return result;
+            }
+            return result;
+        }
+
+        public static void SaveThirdPartyBalanceSettings(ThirdPartyBalanceSettings value)
+        {
+            Dictionary<string, object> root = ReadSettings();
+            Dictionary<string, object> saved = new Dictionary<string, object>();
+            saved["enabled"] = value.Enabled;
+            saved["mode"] = value.Mode;
+            saved["baseUrl"] = value.BaseUrl;
+            saved["endpointUrl"] = value.EndpointUrl;
+            saved["userId"] = value.UserId;
+            saved["jsonPath"] = value.JsonPath;
+            saved["unit"] = value.Unit;
+            saved["secretProtected"] = ProtectSecret(value.Secret);
+            root["thirdPartyBalance"] = saved;
+            Directory.CreateDirectory(ConfigDirectory);
+            File.WriteAllText(SettingsPath, Serializer.Serialize(root), new UTF8Encoding(false));
+        }
+
+        private static string ProtectSecret(string value)
+        {
+            if (string.IsNullOrEmpty(value)) return "";
+            byte[] clear = Encoding.UTF8.GetBytes(value);
+            byte[] entropy = Encoding.UTF8.GetBytes("CodexQuotaMonitor.third-party-balance.v1");
+            return Convert.ToBase64String(System.Security.Cryptography.ProtectedData.Protect(
+                clear, entropy, System.Security.Cryptography.DataProtectionScope.CurrentUser));
+        }
+
+        private static string UnprotectSecret(string value)
+        {
+            if (string.IsNullOrEmpty(value)) return "";
+            try
+            {
+                byte[] encrypted = Convert.FromBase64String(value);
+                byte[] entropy = Encoding.UTF8.GetBytes("CodexQuotaMonitor.third-party-balance.v1");
+                return Encoding.UTF8.GetString(System.Security.Cryptography.ProtectedData.Unprotect(
+                    encrypted, entropy, System.Security.Cryptography.DataProtectionScope.CurrentUser));
+            }
+            catch { return ""; }
+        }
+
+        private static string ReadString(Dictionary<string, object> values, string key, string fallback)
+        {
+            object value;
+            return values.TryGetValue(key, out value) && value != null
+                ? Convert.ToString(value, CultureInfo.InvariantCulture)
+                : fallback;
+        }
+
+        private static bool ReadBoolean(Dictionary<string, object> values, string key, bool fallback)
+        {
+            object value;
+            if (!values.TryGetValue(key, out value) || value == null) return fallback;
+            try { return Convert.ToBoolean(value, CultureInfo.InvariantCulture); }
+            catch { return fallback; }
+        }
+    }
+
+    internal sealed class ThirdPartyBalanceSettings
+    {
+        public bool Enabled { get; set; }
+        public string Mode { get; set; }
+        public string BaseUrl { get; set; }
+        public string EndpointUrl { get; set; }
+        public string Secret { get; set; }
+        public string UserId { get; set; }
+        public string JsonPath { get; set; }
+        public string Unit { get; set; }
+
+        public ThirdPartyBalanceSettings()
+        {
+            Mode = "sub2api";
+            BaseUrl = "";
+            EndpointUrl = "";
+            Secret = "";
+            UserId = "";
+            JsonPath = "balance";
+            Unit = "USD";
+        }
+    }
+
+    internal sealed class ThirdPartyBalanceSettingsDialog : Form
+    {
+        private readonly CheckBox _enabledBox;
+        private readonly ComboBox _modeBox;
+        private readonly TextBox _baseUrlBox;
+        private readonly TextBox _secretBox;
+        private readonly TextBox _userIdBox;
+        private readonly TextBox _endpointBox;
+        private readonly TextBox _jsonPathBox;
+        private readonly TextBox _unitBox;
+        private readonly Label _baseUrlLabel;
+        private readonly Label _secretLabel;
+        private readonly Label _userIdLabel;
+        private readonly Label _endpointLabel;
+        private readonly Label _jsonPathLabel;
+        private readonly Label _unitLabel;
+        private readonly Label _statusLabel;
+        private readonly Button _testButton;
+        private readonly Button _saveButton;
+
+        public ThirdPartyBalanceSettings Settings { get; private set; }
+
+        public ThirdPartyBalanceSettingsDialog(ThirdPartyBalanceSettings settings)
+        {
+            Text = "第三方 API 余额设置";
+            ClientSize = new Size(500, 448);
+            MinimumSize = new Size(516, 487);
+            MaximumSize = new Size(516, 487);
+            FormBorderStyle = FormBorderStyle.FixedDialog;
+            MaximizeBox = false;
+            MinimizeBox = false;
+            StartPosition = FormStartPosition.CenterParent;
+            AutoScaleMode = AutoScaleMode.Dpi;
+            Font = new Font("Microsoft YaHei UI", 9F, FontStyle.Regular);
+
+            _enabledBox = new CheckBox();
+            _enabledBox.Text = "启用第三方余额（随 Codex 当前 provider 自动切换）";
+            _enabledBox.Location = new Point(20, 16);
+            _enabledBox.Size = new Size(450, 24);
+            _enabledBox.Checked = settings.Enabled;
+            Controls.Add(_enabledBox);
+
+            Label modeLabel = CreateLabel("查询方式", 20, 54);
+            Controls.Add(modeLabel);
+            _modeBox = new ComboBox();
+            _modeBox.DropDownStyle = ComboBoxStyle.DropDownList;
+            _modeBox.Items.AddRange(new object[] { "Sub2API", "New API", "自定义 JSON" });
+            _modeBox.Location = new Point(150, 50);
+            _modeBox.Size = new Size(320, 26);
+            _modeBox.SelectedIndexChanged += delegate { UpdateModeControls(); };
+            Controls.Add(_modeBox);
+
+            _baseUrlLabel = CreateLabel("Base URL（可留空）", 20, 91);
+            Controls.Add(_baseUrlLabel);
+            _baseUrlBox = CreateTextBox(150, 87, 320, 26);
+            _baseUrlBox.Text = settings.BaseUrl;
+            Controls.Add(_baseUrlBox);
+
+            _secretLabel = CreateLabel("API Key", 20, 128);
+            Controls.Add(_secretLabel);
+            _secretBox = CreateTextBox(150, 124, 320, 26);
+            _secretBox.UseSystemPasswordChar = true;
+            _secretBox.Text = settings.Secret;
+            Controls.Add(_secretBox);
+
+            _userIdLabel = CreateLabel("New API User ID", 20, 165);
+            Controls.Add(_userIdLabel);
+            _userIdBox = CreateTextBox(150, 161, 320, 26);
+            _userIdBox.Text = settings.UserId;
+            Controls.Add(_userIdBox);
+
+            _endpointLabel = CreateLabel("余额查询 URL", 20, 202);
+            Controls.Add(_endpointLabel);
+            _endpointBox = CreateTextBox(150, 198, 320, 26);
+            _endpointBox.Text = settings.EndpointUrl;
+            Controls.Add(_endpointBox);
+
+            _jsonPathLabel = CreateLabel("余额字段路径", 20, 239);
+            Controls.Add(_jsonPathLabel);
+            _jsonPathBox = CreateTextBox(150, 235, 320, 26);
+            _jsonPathBox.Text = settings.JsonPath;
+            Controls.Add(_jsonPathBox);
+
+            _unitLabel = CreateLabel("单位", 20, 276);
+            Controls.Add(_unitLabel);
+            _unitBox = CreateTextBox(150, 272, 320, 26);
+            _unitBox.Text = settings.Unit;
+            Controls.Add(_unitBox);
+
+            Label helpLabel = new Label();
+            helpLabel.Text = "留空地址和密钥时复用当前 provider 配置；可单独覆盖。";
+            helpLabel.ForeColor = Color.FromArgb(103, 112, 127);
+            helpLabel.Location = new Point(20, 307);
+            helpLabel.Size = new Size(455, 34);
+            Controls.Add(helpLabel);
+
+            _statusLabel = new Label();
+            _statusLabel.Text = "官方账号模式仍显示 Codex 原生额度。";
+            _statusLabel.ForeColor = Color.FromArgb(103, 112, 127);
+            _statusLabel.AutoEllipsis = true;
+            _statusLabel.Location = new Point(20, 348);
+            _statusLabel.Size = new Size(455, 36);
+            Controls.Add(_statusLabel);
+
+            _testButton = new Button();
+            _testButton.Text = "测试查询";
+            _testButton.Location = new Point(250, 398);
+            _testButton.Size = new Size(100, 32);
+            _testButton.Click += async delegate { await TestAsync(); };
+            Controls.Add(_testButton);
+
+            _saveButton = new Button();
+            _saveButton.Text = "保存";
+            _saveButton.Location = new Point(370, 398);
+            _saveButton.Size = new Size(100, 32);
+            _saveButton.Click += delegate { SaveAndClose(); };
+            Controls.Add(_saveButton);
+            AcceptButton = _saveButton;
+
+            Button cancelButton = new Button();
+            cancelButton.Text = "取消";
+            cancelButton.Location = new Point(20, 398);
+            cancelButton.Size = new Size(100, 32);
+            cancelButton.DialogResult = DialogResult.Cancel;
+            Controls.Add(cancelButton);
+            CancelButton = cancelButton;
+
+            int modeIndex = settings.Mode == "newapi" ? 1 : (settings.Mode == "custom" ? 2 : 0);
+            _modeBox.SelectedIndex = modeIndex;
+            UpdateModeControls();
+        }
+
+        private static Label CreateLabel(string text, int x, int y)
+        {
+            Label label = new Label();
+            label.Text = text;
+            label.Location = new Point(x, y);
+            label.Size = new Size(126, 24);
+            return label;
+        }
+
+        private static TextBox CreateTextBox(int x, int y, int width, int height)
+        {
+            TextBox box = new TextBox();
+            box.Location = new Point(x, y);
+            box.Size = new Size(width, height);
+            return box;
+        }
+
+        private void UpdateModeControls()
+        {
+            bool newApi = _modeBox.SelectedIndex == 1;
+            bool custom = _modeBox.SelectedIndex == 2;
+            _secretLabel.Text = newApi ? "Access Token" : "API Key";
+            _userIdLabel.Visible = newApi;
+            _userIdBox.Visible = newApi;
+            _endpointLabel.Visible = custom;
+            _endpointBox.Visible = custom;
+            _jsonPathLabel.Visible = custom;
+            _jsonPathBox.Visible = custom;
+            _unitLabel.Visible = custom;
+            _unitBox.Visible = custom;
+            _baseUrlLabel.Text = custom ? "Base URL（可选）" : "Base URL（可留空）";
+        }
+
+        private ThirdPartyBalanceSettings ReadFormSettings()
+        {
+            ThirdPartyBalanceSettings value = new ThirdPartyBalanceSettings();
+            value.Enabled = _enabledBox.Checked;
+            value.Mode = _modeBox.SelectedIndex == 1 ? "newapi"
+                : (_modeBox.SelectedIndex == 2 ? "custom" : "sub2api");
+            value.BaseUrl = _baseUrlBox.Text.Trim();
+            value.Secret = _secretBox.Text.Trim();
+            value.UserId = _userIdBox.Text.Trim();
+            value.EndpointUrl = _endpointBox.Text.Trim();
+            value.JsonPath = _jsonPathBox.Text.Trim();
+            value.Unit = string.IsNullOrWhiteSpace(_unitBox.Text) ? "USD" : _unitBox.Text.Trim();
+            return value;
+        }
+
+        private async Task TestAsync()
+        {
+            _testButton.Enabled = false;
+            _testButton.Text = "查询中…";
+            _statusLabel.Text = "正在请求余额接口…";
+            try
+            {
+                QuotaSnapshot result = await ThirdPartyBalanceService.FetchAsync(ReadFormSettings(), true);
+                _statusLabel.Text = "查询成功：" + ThirdPartyBalanceService.FormatBalance(result.BalanceAmount)
+                    + " " + result.BalanceUnit;
+                _statusLabel.ForeColor = Color.FromArgb(16, 140, 85);
+            }
+            catch (Exception ex)
+            {
+                string message = ex.Message ?? "查询失败";
+                if (message.Length > 110) message = message.Substring(0, 110) + "…";
+                _statusLabel.Text = "查询失败：" + message;
+                _statusLabel.ForeColor = Color.FromArgb(190, 55, 55);
+            }
+            finally
+            {
+                _testButton.Text = "测试查询";
+                _testButton.Enabled = true;
+            }
+        }
+
+        private void SaveAndClose()
+        {
+            Settings = ReadFormSettings();
+            if (Settings.Enabled && Settings.Mode == "custom"
+                && string.IsNullOrWhiteSpace(Settings.EndpointUrl)
+                && string.IsNullOrWhiteSpace(Settings.BaseUrl))
+            {
+                MessageBox.Show(this, "自定义查询需要填写余额查询 URL 或 Base URL。", Text,
+                    MessageBoxButtons.OK, MessageBoxIcon.Information);
+                return;
+            }
+            DialogResult = DialogResult.OK;
+            Close();
+        }
+    }
+
+    internal static class ThirdPartyBalanceService
+    {
+        private const int MaxResponseBytes = 1024 * 1024;
+        private const int QuotaUnitsPerUsd = 500000;
+
+        public static Task<QuotaSnapshot> FetchAsync(ThirdPartyBalanceSettings settings, bool allowOfficialProvider)
+        {
+            return Task.Run(delegate { return Fetch(settings, allowOfficialProvider); });
+        }
+
+        public static string FormatBalance(decimal value)
+        {
+            if (value > 999m) return "充足";
+            if (value < -999m) return "欠费";
+            decimal magnitude = Math.Abs(value);
+            if (magnitude >= 100m) return value.ToString("0", CultureInfo.InvariantCulture);
+            if (magnitude >= 10m) return value.ToString("0.0", CultureInfo.InvariantCulture);
+            return value.ToString("0.00", CultureInfo.InvariantCulture);
+        }
+
+        public static string FormatTrayBalance(decimal value)
+        {
+            return FormatBalance(value);
+        }
+
+        private static QuotaSnapshot Fetch(ThirdPartyBalanceSettings settings, bool allowOfficialProvider)
+        {
+            CodexProviderConfiguration active = CodexProviderConfiguration.Read();
+            if (!allowOfficialProvider && (active == null || !active.IsThirdParty))
+            {
+                throw new InvalidOperationException("Codex 当前使用的是官方 provider；切换到中转站后再测试。");
+            }
+            if (allowOfficialProvider && (active == null || !active.IsThirdParty)
+                && string.IsNullOrWhiteSpace(settings.BaseUrl)
+                && !(settings.Mode == "custom" && !string.IsNullOrWhiteSpace(settings.EndpointUrl)))
+            {
+                throw new InvalidOperationException("测试前请填写中转站 Base URL，或先切换到第三方 provider。");
+            }
+
+            string baseUrl = FirstNonEmpty(settings.BaseUrl, active == null ? null : active.BaseUrl);
+            string url;
+            Dictionary<string, object> response;
+            if (settings.Mode == "newapi")
+            {
+                url = BuildBaseUrl(baseUrl, "/api/user/self");
+                response = RequestJson(url, ResolveSecret(settings, active, url), settings.UserId);
+            }
+            else if (settings.Mode == "custom")
+            {
+                url = FirstNonEmpty(settings.EndpointUrl,
+                    string.IsNullOrWhiteSpace(baseUrl) ? null : BuildBaseUrl(baseUrl, "/user/balance"));
+                if (string.IsNullOrWhiteSpace(url))
+                    throw new InvalidOperationException("请设置余额查询 URL，或在 Codex 中选择第三方 provider。");
+                response = RequestJson(url, ResolveSecret(settings, active, url), null);
+            }
+            else
+            {
+                url = BuildBaseUrl(baseUrl, "/v1/usage");
+                response = RequestJson(url, ResolveSecret(settings, active, url), null);
+            }
+
+            decimal balance;
+            string unit;
+            if (settings.Mode == "newapi")
+            {
+                object success;
+                if (response.TryGetValue("success", out success) && success is bool && !(bool)success)
+                    throw new InvalidOperationException(ReadStringValue(response, "message", "New API 查询失败"));
+                object dataValue;
+                Dictionary<string, object> data = response.TryGetValue("data", out dataValue)
+                    ? dataValue as Dictionary<string, object>
+                    : null;
+                decimal? rawQuota = data == null ? null : ReadDecimal(data, "quota");
+                if (!rawQuota.HasValue)
+                    throw new InvalidOperationException("New API 响应中缺少 data.quota。");
+                balance = rawQuota.Value / QuotaUnitsPerUsd;
+                unit = "USD";
+            }
+            else if (settings.Mode == "custom")
+            {
+                decimal? value = ReadDecimalPath(response, settings.JsonPath);
+                if (!value.HasValue)
+                    throw new InvalidOperationException("余额字段不存在或不是数字：" + settings.JsonPath);
+                balance = value.Value;
+                unit = CleanUnit(settings.Unit);
+            }
+            else
+            {
+                decimal? value = ReadDecimalPath(response, "remaining");
+                if (!value.HasValue) value = ReadDecimalPath(response, "data.remaining");
+                if (!value.HasValue) value = ReadDecimalPath(response, "quota.remaining");
+                if (value.HasValue)
+                {
+                    balance = value.Value;
+                }
+                else
+                {
+                    decimal? limit = ReadDecimalPath(response, "quota.limit");
+                    decimal? used = ReadDecimalPath(response, "quota.used");
+                    if (!limit.HasValue || !used.HasValue)
+                        throw new InvalidOperationException("Sub2API 响应中缺少 remaining 或 quota.limit/quota.used。");
+                    balance = limit.Value - used.Value;
+                }
+                unit = FirstNonEmpty(ReadStringPath(response, "unit"), ReadStringPath(response, "quota.unit"), "USD");
+            }
+
+            return new QuotaSnapshot
+            {
+                IsBalance = true,
+                BalanceAmount = balance,
+                BalanceUnit = CleanUnit(unit),
+                Email = "第三方 API · " + (active == null || string.IsNullOrWhiteSpace(active.Name) ? "当前 provider" : active.Name),
+                Plan = settings.Mode == "newapi" ? "New API" : (settings.Mode == "custom" ? "自定义 JSON" : "Sub2API")
+            };
+        }
+
+        private static string BuildBaseUrl(string baseUrl, string path)
+        {
+            if (string.IsNullOrWhiteSpace(baseUrl))
+                throw new InvalidOperationException("请填写 Base URL，或配置 Codex 当前 provider 的地址。");
+            string value = baseUrl.Trim().TrimEnd('/');
+            if (value.EndsWith("/v1", StringComparison.OrdinalIgnoreCase))
+                value = value.Substring(0, value.Length - 3).TrimEnd('/');
+            return value + path;
+        }
+
+        private static string ResolveSecret(
+            ThirdPartyBalanceSettings settings,
+            CodexProviderConfiguration active,
+            string requestUrl)
+        {
+            if (!string.IsNullOrWhiteSpace(settings.Secret)) return settings.Secret;
+            if (active == null || string.IsNullOrWhiteSpace(active.ApiKey)
+                || string.IsNullOrWhiteSpace(active.BaseUrl)) return null;
+
+            Uri requestUri;
+            Uri providerUri;
+            if (!Uri.TryCreate(requestUrl, UriKind.Absolute, out requestUri)
+                || !Uri.TryCreate(active.BaseUrl, UriKind.Absolute, out providerUri)) return null;
+
+            bool sameAuthority = string.Equals(requestUri.Scheme, providerUri.Scheme, StringComparison.OrdinalIgnoreCase)
+                && string.Equals(requestUri.Host, providerUri.Host, StringComparison.OrdinalIgnoreCase)
+                && requestUri.Port == providerUri.Port;
+            return sameAuthority ? active.ApiKey : null;
+        }
+
+        private static Dictionary<string, object> RequestJson(string url, string secret, string userId)
+        {
+            Uri uri;
+            if (!Uri.TryCreate(url, UriKind.Absolute, out uri)
+                || (uri.Scheme != Uri.UriSchemeHttps && uri.Scheme != Uri.UriSchemeHttp)
+                || !string.IsNullOrEmpty(uri.UserInfo))
+                throw new InvalidOperationException("余额查询地址必须是有效的 HTTP 或 HTTPS URL。");
+
+            HttpWebRequest request = (HttpWebRequest)WebRequest.Create(uri);
+            request.Method = "GET";
+            request.Accept = "application/json";
+            request.UserAgent = "CodexQuotaMonitor/0.3.12";
+            request.Timeout = 10000;
+            request.ReadWriteTimeout = 10000;
+            if (!string.IsNullOrWhiteSpace(secret))
+                request.Headers[HttpRequestHeader.Authorization] = "Bearer " + secret.Trim();
+            if (!string.IsNullOrWhiteSpace(userId))
+                request.Headers["New-Api-User"] = userId.Trim();
+
+            string body;
+            try
+            {
+                using (HttpWebResponse response = (HttpWebResponse)request.GetResponse())
+                {
+                    if (response.ContentLength > MaxResponseBytes)
+                        throw new InvalidOperationException("余额接口响应过大。");
+                    using (Stream stream = response.GetResponseStream())
+                    using (MemoryStream buffer = new MemoryStream())
+                    {
+                        byte[] chunk = new byte[8192];
+                        int read;
+                        while ((read = stream.Read(chunk, 0, chunk.Length)) > 0)
+                        {
+                            if (buffer.Length + read > MaxResponseBytes)
+                                throw new InvalidOperationException("余额接口响应过大。");
+                            buffer.Write(chunk, 0, read);
+                        }
+                        body = Encoding.UTF8.GetString(buffer.ToArray());
+                    }
+                }
+            }
+            catch (WebException ex)
+            {
+                HttpWebResponse response = ex.Response as HttpWebResponse;
+                if (response != null)
+                {
+                    using (response) throw new InvalidOperationException("余额接口返回 HTTP " + (int)response.StatusCode + ".");
+                }
+                throw new InvalidOperationException("无法连接余额接口：" + ex.Status);
+            }
+
+            try
+            {
+                Dictionary<string, object> parsed = new JavaScriptSerializer().DeserializeObject(body)
+                    as Dictionary<string, object>;
+                if (parsed == null) throw new InvalidOperationException("余额接口返回的 JSON 根节点不是对象。");
+                return parsed;
+            }
+            catch (InvalidOperationException) { throw; }
+            catch (Exception ex)
+            {
+                throw new InvalidOperationException("无法解析余额接口 JSON：" + ex.Message);
+            }
+        }
+
+        private static decimal? ReadDecimalPath(object root, string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return null;
+            object current = root;
+            foreach (string part in path.Split('.'))
+            {
+                Dictionary<string, object> values = current as Dictionary<string, object>;
+                object next;
+                if (values == null || !TryGetValueIgnoreCase(values, part, out next)) return null;
+                current = next;
+            }
+            return ToDecimal(current);
+        }
+
+        private static decimal? ReadDecimal(Dictionary<string, object> values, string key)
+        {
+            object value;
+            return TryGetValueIgnoreCase(values, key, out value) ? ToDecimal(value) : null;
+        }
+
+        private static decimal? ToDecimal(object value)
+        {
+            if (value == null) return null;
+            decimal result;
+            try
+            {
+                if (decimal.TryParse(Convert.ToString(value, CultureInfo.InvariantCulture),
+                    NumberStyles.Number, CultureInfo.InvariantCulture, out result)) return result;
+            }
+            catch { }
+            return null;
+        }
+
+        private static string ReadStringPath(object root, string path)
+        {
+            if (string.IsNullOrWhiteSpace(path)) return null;
+            object current = root;
+            foreach (string part in path.Split('.'))
+            {
+                Dictionary<string, object> values = current as Dictionary<string, object>;
+                object next;
+                if (values == null || !TryGetValueIgnoreCase(values, part, out next)) return null;
+                current = next;
+            }
+            return current == null ? null : Convert.ToString(current, CultureInfo.InvariantCulture);
+        }
+
+        private static string ReadStringValue(Dictionary<string, object> values, string key, string fallback)
+        {
+            string result = ReadStringPath(values, key);
+            return string.IsNullOrWhiteSpace(result) ? fallback : result;
+        }
+
+        private static bool TryGetValueIgnoreCase(Dictionary<string, object> values, string key, out object value)
+        {
+            if (values.TryGetValue(key, out value)) return true;
+            foreach (KeyValuePair<string, object> item in values)
+                if (string.Equals(item.Key, key, StringComparison.OrdinalIgnoreCase))
+                {
+                    value = item.Value;
+                    return true;
+                }
+            value = null;
+            return false;
+        }
+
+        private static string CleanUnit(string value)
+        {
+            if (string.IsNullOrWhiteSpace(value)) return "USD";
+            string unit = Regex.Replace(value.Trim(), @"[\r\n\t]", " ");
+            return unit.Length > 12 ? unit.Substring(0, 12) : unit;
+        }
+
+        private static string FirstNonEmpty(params string[] values)
+        {
+            foreach (string value in values)
+                if (!string.IsNullOrWhiteSpace(value)) return value.Trim();
+            return null;
+        }
+    }
+
+    internal sealed class CodexProviderConfiguration
+    {
+        public string Name { get; private set; }
+        public string BaseUrl { get; private set; }
+        public string EnvKey { get; private set; }
+        public string ApiKey { get; private set; }
+
+        public bool IsThirdParty
+        {
+            get
+            {
+                if (!string.Equals(Name, "openai", StringComparison.OrdinalIgnoreCase)) return true;
+                if (string.IsNullOrWhiteSpace(BaseUrl)) return false;
+                Uri uri;
+                return !Uri.TryCreate(BaseUrl, UriKind.Absolute, out uri)
+                    || !string.Equals(uri.Host, "api.openai.com", StringComparison.OrdinalIgnoreCase);
+            }
+        }
+
+        private CodexProviderConfiguration() { }
+
+        public static CodexProviderConfiguration Read()
+        {
+            string codexHome = Environment.GetEnvironmentVariable("CODEX_HOME");
+            if (string.IsNullOrWhiteSpace(codexHome))
+                codexHome = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex");
+            string path = Path.Combine(codexHome, "config.toml");
+            if (!File.Exists(path)) return null;
+            string[] lines;
+            try { lines = File.ReadAllLines(path, Encoding.UTF8); }
+            catch { return null; }
+
+            string activeName = "openai";
+            string currentSection = null;
+            string baseUrl = null;
+            string envKey = null;
+            string bearerToken = null;
+            Regex sectionPattern = new Regex(@"^\s*\[model_providers\.(?:""((?:\\.|[^""])*)""|'([^']*)'|([^\]]+))\]\s*(?:#.*)?$", RegexOptions.IgnoreCase);
+            foreach (string line in lines)
+            {
+                Match section = sectionPattern.Match(line);
+                if (section.Success)
+                {
+                    currentSection = FirstGroup(section, 1, 2, 3).Trim();
+                    continue;
+                }
+                if (Regex.IsMatch(line, @"^\s*\["))
+                {
+                    currentSection = null;
+                    continue;
+                }
+
+                if (currentSection == null)
+                {
+                    string parsedName = ParseTomlString(line, "model_provider");
+                    if (parsedName != null) activeName = parsedName;
+                    continue;
+                }
+                if (string.Equals(currentSection, activeName, StringComparison.OrdinalIgnoreCase))
+                {
+                    string parsedBase = ParseTomlString(line, "base_url");
+                    if (parsedBase != null) baseUrl = parsedBase;
+                    string parsedEnv = ParseTomlString(line, "env_key");
+                    if (parsedEnv != null) envKey = parsedEnv;
+                    string parsedBearer = ParseTomlString(line, "experimental_bearer_token");
+                    if (parsedBearer != null) bearerToken = parsedBearer;
+                }
+            }
+
+            string apiKey = bearerToken;
+            if (string.IsNullOrWhiteSpace(apiKey) && !string.IsNullOrWhiteSpace(envKey))
+            {
+                apiKey = Environment.GetEnvironmentVariable(envKey);
+                if (string.IsNullOrWhiteSpace(apiKey))
+                    apiKey = Environment.GetEnvironmentVariable(envKey, EnvironmentVariableTarget.User);
+                if (string.IsNullOrWhiteSpace(apiKey))
+                    apiKey = Environment.GetEnvironmentVariable(envKey, EnvironmentVariableTarget.Machine);
+            }
+            return new CodexProviderConfiguration { Name = activeName, BaseUrl = baseUrl, EnvKey = envKey, ApiKey = apiKey };
+        }
+
+        private static string ParseTomlString(string line, string key)
+        {
+            Match match = Regex.Match(line,
+                @"^\s*" + Regex.Escape(key) + @"\s*=\s*(?:""((?:\\.|[^""])*)""|'([^']*)')");
+            if (!match.Success) return null;
+            string value = match.Groups[1].Success ? match.Groups[1].Value : match.Groups[2].Value;
+            return value.Replace("\\\"", "\"").Replace("\\\\", "\\");
+        }
+
+        private static string FirstGroup(Match match, params int[] indexes)
+        {
+            foreach (int index in indexes)
+                if (match.Groups[index].Success) return match.Groups[index].Value;
+            return "";
+        }
     }
 
     internal sealed class QuotaSnapshot
@@ -1462,6 +2407,9 @@ namespace CodexQuotaMonitor
         public int RemainingPercent { get; set; }
         public DateTime? ResetsAt { get; set; }
         public string WindowLabel { get; set; }
+        public bool IsBalance { get; set; }
+        public decimal BalanceAmount { get; set; }
+        public string BalanceUnit { get; set; }
     }
 
     internal sealed class CodexDataService : IDisposable
@@ -1470,6 +2418,14 @@ namespace CodexQuotaMonitor
 
         public async Task<QuotaSnapshot> FetchAsync()
         {
+            ThirdPartyBalanceSettings balanceSettings = StartupSettings.ReadThirdPartyBalanceSettings();
+            CodexProviderConfiguration activeProvider = CodexProviderConfiguration.Read();
+            if (balanceSettings.Enabled && activeProvider != null && activeProvider.IsThirdParty)
+            {
+                _client.Stop();
+                return await ThirdPartyBalanceService.FetchAsync(balanceSettings, false);
+            }
+
             Dictionary<string, object> accountResult = await _client.RequestAsync(
                 "account/read",
                 new Dictionary<string, object> { { "refreshToken", false } });
@@ -1676,6 +2632,11 @@ namespace CodexQuotaMonitor
             _disposed = true;
             StopProcess();
             _startLock.Dispose();
+        }
+
+        public void Stop()
+        {
+            StopProcess();
         }
 
         private async Task EnsureStartedAsync()

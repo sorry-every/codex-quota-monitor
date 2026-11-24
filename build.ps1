@@ -32,6 +32,7 @@ if (Test-Path -LiteralPath $hook) {
     /reference:System.Drawing.dll `
     /reference:System.Windows.Forms.dll `
     /reference:System.Web.Extensions.dll `
+    /reference:System.Security.dll `
     /out:$output `
     $source
 

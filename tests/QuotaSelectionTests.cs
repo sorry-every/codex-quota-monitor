@@ -43,6 +43,12 @@ internal static class QuotaSelectionTests
         Check(CodexDataService.SelectWindow(partial, "fiveHour") == null, "Missing usage must not show 100%");
         partial["primary"] = Window(50, 1440);
         Check(CodexDataService.SelectWindow(partial, "fiveHour") == null, "Unknown duration must not be mislabeled");
+        Check(ThirdPartyBalanceService.FormatBalance(1234.56m) == "充足", "Large balance label");
+        Check(ThirdPartyBalanceService.FormatBalance(999m) == "999", "Three-digit balance precision");
+        Check(ThirdPartyBalanceService.FormatBalance(64.71083016m) == "64.7", "One decimal for balances below 100");
+        Check(ThirdPartyBalanceService.FormatBalance(6.987m) == "6.99", "Two decimals for balances below 10");
+        Check(ThirdPartyBalanceService.FormatBalance(0m) == "0.00", "Zero balance formatting");
+        Check(ThirdPartyBalanceService.FormatBalance(-1000m) == "欠费", "Large negative balance label");
         Console.WriteLine("Quota selection regression checks passed.");
         System.Windows.Forms.Application.EnableVisualStyles();
         using (var form = new MainForm(false))
