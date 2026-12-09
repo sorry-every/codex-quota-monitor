@@ -1680,7 +1680,7 @@ namespace CodexQuotaMonitor
                 if (saved == null) return result;
 
                 result.Enabled = ReadBoolean(saved, "enabled", false);
-                result.Mode = ReadString(saved, "mode", "sub2api");
+                result.Mode = ReadString(saved, "mode", "auto");
                 result.BaseUrl = ReadString(saved, "baseUrl", "");
                 result.EndpointUrl = ReadString(saved, "endpointUrl", "");
                 result.UserId = ReadString(saved, "userId", "");
@@ -1764,7 +1764,7 @@ namespace CodexQuotaMonitor
 
         public ThirdPartyBalanceSettings()
         {
-            Mode = "sub2api";
+            Mode = "auto";
             BaseUrl = "";
             EndpointUrl = "";
             Secret = "";
@@ -1820,7 +1820,7 @@ namespace CodexQuotaMonitor
             Controls.Add(modeLabel);
             _modeBox = new ComboBox();
             _modeBox.DropDownStyle = ComboBoxStyle.DropDownList;
-            _modeBox.Items.AddRange(new object[] { "Sub2API", "New API", "自定义 JSON" });
+            _modeBox.Items.AddRange(new object[] { "Sub2API", "New API 账户（Access Token）", "自定义 JSON", "自动识别（API Key）", "New API 令牌（API Key）" });
             _modeBox.Location = new Point(150, 50);
             _modeBox.Size = new Size(320, 26);
             _modeBox.SelectedIndexChanged += delegate { UpdateModeControls(); };
@@ -1901,7 +1901,9 @@ namespace CodexQuotaMonitor
             Controls.Add(cancelButton);
             CancelButton = cancelButton;
 
-            int modeIndex = settings.Mode == "newapi" ? 1 : (settings.Mode == "custom" ? 2 : 0);
+            string[] modes = { "sub2api", "newapi", "custom", "auto", "token" };
+            int modeIndex = Array.IndexOf(modes, settings.Mode);
+            if (modeIndex < 0) modeIndex = 3;
             _modeBox.SelectedIndex = modeIndex;
             UpdateModeControls();
         }
@@ -1934,8 +1936,9 @@ namespace CodexQuotaMonitor
             _endpointBox.Visible = custom;
             _jsonPathLabel.Visible = custom;
             _jsonPathBox.Visible = custom;
-            _unitLabel.Visible = custom;
-            _unitBox.Visible = custom;
+            _unitLabel.Visible = custom || _modeBox.SelectedIndex >= 3;
+            _unitBox.Visible = _unitLabel.Visible;
+            _unitLabel.Text = custom ? "单位" : "备用单位";
             _baseUrlLabel.Text = custom ? "Base URL（可选）" : "Base URL（可留空）";
         }
 
@@ -1943,8 +1946,8 @@ namespace CodexQuotaMonitor
         {
             ThirdPartyBalanceSettings value = new ThirdPartyBalanceSettings();
             value.Enabled = _enabledBox.Checked;
-            value.Mode = _modeBox.SelectedIndex == 1 ? "newapi"
-                : (_modeBox.SelectedIndex == 2 ? "custom" : "sub2api");
+            string[] modes = { "sub2api", "newapi", "custom", "auto", "token" };
+            value.Mode = modes[_modeBox.SelectedIndex];
             value.BaseUrl = _baseUrlBox.Text.Trim();
             value.Secret = _secretBox.Text.Trim();
             value.UserId = _userIdBox.Text.Trim();
@@ -1963,7 +1966,7 @@ namespace CodexQuotaMonitor
             {
                 QuotaSnapshot result = await ThirdPartyBalanceService.FetchAsync(ReadFormSettings(), true);
                 _statusLabel.Text = "查询成功：" + ThirdPartyBalanceService.FormatBalance(result.BalanceAmount)
-                    + " " + result.BalanceUnit;
+                    + " " + result.BalanceUnit + " · " + result.Plan;
                 _statusLabel.ForeColor = Color.FromArgb(16, 140, 85);
             }
             catch (Exception ex)
@@ -2042,21 +2045,47 @@ namespace CodexQuotaMonitor
             }
 
             string mode = settings.Mode;
-            if (mode == "newapi" && active != null && active.IsSub2Api
+            if ((mode == "newapi" || mode == "sub2api")
                 && string.IsNullOrWhiteSpace(settings.BaseUrl)
                 && string.IsNullOrWhiteSpace(settings.Secret)
                 && string.IsNullOrWhiteSpace(settings.UserId))
             {
-                mode = "sub2api";
+                // Older versions saved a fixed mode even when following the current provider.
+                mode = "auto";
             }
 
             string baseUrl = FirstNonEmpty(settings.BaseUrl, active == null ? null : active.BaseUrl);
+            if (mode != "auto") return FetchMode(settings, active, baseUrl, mode);
+
+            string[] candidates = active != null && active.IsSub2Api
+                ? new[] { "sub2api", "token" } : new[] { "token", "sub2api" };
+            List<string> errors = new List<string>();
+            foreach (string candidate in candidates)
+            {
+                try { return FetchMode(settings, active, baseUrl, candidate); }
+                catch (InvalidOperationException ex)
+                {
+                    errors.Add((candidate == "token" ? "/api/usage/token/" : "/v1/usage") + " " + ex.Message);
+                }
+            }
+            throw new InvalidOperationException("自动识别失败。" + string.Join("\n", errors)
+                + "\n可在中转余额设置中配置账户凭证或自定义接口。");
+        }
+
+        private static QuotaSnapshot FetchMode(ThirdPartyBalanceSettings settings,
+            CodexProviderConfiguration active, string baseUrl, string mode)
+        {
             string url;
             Dictionary<string, object> response;
             if (mode == "newapi")
             {
                 url = BuildBaseUrl(baseUrl, "/api/user/self");
                 response = RequestJson(url, ResolveSecret(settings, active, url), settings.UserId);
+            }
+            else if (mode == "token")
+            {
+                url = BuildBaseUrl(baseUrl, "/api/usage/token/");
+                response = RequestJson(url, ResolveSecret(settings, active, url), null);
             }
             else if (mode == "custom")
             {
@@ -2074,6 +2103,7 @@ namespace CodexQuotaMonitor
 
             decimal balance;
             string unit;
+            string plan = mode == "newapi" ? "New API" : (mode == "custom" ? "自定义 JSON" : "Sub2API");
             if (mode == "newapi")
             {
                 object success;
@@ -2089,6 +2119,14 @@ namespace CodexQuotaMonitor
                 balance = rawQuota.Value / QuotaUnitsPerUsd;
                 unit = "USD";
             }
+            else if (mode == "token")
+            {
+                bool accountBalance;
+                decimal rawQuota = ReadTokenQuota(response, out accountBalance);
+                Dictionary<string, object> status = ReadTokenStatus(baseUrl);
+                balance = ConvertTokenQuota(rawQuota, status, settings.Unit, out unit);
+                plan = accountBalance ? "New API 账户余额" : "New API 令牌余额";
+            }
             else if (mode == "custom")
             {
                 decimal? value = ReadDecimalPath(response, settings.JsonPath);
@@ -2099,6 +2137,8 @@ namespace CodexQuotaMonitor
             }
             else
             {
+                if (string.Equals(ReadStringPath(response, "success"), "False", StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException(ReadStringValue(response, "message", "Sub2API 查询失败"));
                 decimal? value = ReadDecimalPath(response, "remaining");
                 if (!value.HasValue) value = ReadDecimalPath(response, "balance");
                 if (!value.HasValue) value = ReadDecimalPath(response, "data.remaining");
@@ -2125,8 +2165,109 @@ namespace CodexQuotaMonitor
                 BalanceAmount = balance,
                 BalanceUnit = CleanUnit(unit),
                 Email = "第三方 API · " + (active == null || string.IsNullOrWhiteSpace(active.Name) ? "当前 provider" : active.Name),
-                Plan = mode == "newapi" ? "New API" : (mode == "custom" ? "自定义 JSON" : "Sub2API")
+                Plan = plan
             };
+        }
+
+        private static decimal ReadTokenQuota(Dictionary<string, object> response, out bool accountBalance)
+        {
+            object code;
+            if (!response.TryGetValue("code", out code) || !(code is bool) || !(bool)code)
+                throw new InvalidOperationException(ReadStringValue(response, "message", "令牌余额查询失败"));
+            accountBalance = string.Equals(ReadStringPath(response, "data.unlimited_quota"), "True", StringComparison.OrdinalIgnoreCase);
+            string path = accountBalance ? "data.user_quota.total_available" : "data.total_available";
+            decimal? quota = ReadDecimalPath(response, path);
+            if (!quota.HasValue)
+                throw new InvalidOperationException(accountBalance
+                    ? "此无限额度密钥未返回账户余额 data.user_quota.total_available。"
+                    : "令牌接口缺少 data.total_available。");
+            return quota.Value;
+        }
+
+        private static decimal ConvertTokenQuota(decimal quota, Dictionary<string, object> status,
+            string fallbackUnit, out string unit)
+        {
+            unit = CleanUnit(fallbackUnit);
+            decimal divisor = QuotaUnitsPerUsd;
+            decimal rate = 1m;
+            if (status != null && string.Equals(ReadStringPath(status, "success"), "True", StringComparison.OrdinalIgnoreCase))
+            {
+                decimal? configuredDivisor = ReadDecimalPath(status, "data.quota_per_unit");
+                if (configuredDivisor.HasValue && configuredDivisor.Value > 0m) divisor = configuredDivisor.Value;
+                string displayType = ReadStringPath(status, "data.quota_display_type");
+                if (string.Equals(displayType, "CNY", StringComparison.OrdinalIgnoreCase))
+                {
+                    unit = "CNY";
+                    rate = ReadDecimalPath(status, "data.usd_exchange_rate") ?? 1m;
+                }
+                else if (string.Equals(displayType, "CUSTOM", StringComparison.OrdinalIgnoreCase))
+                {
+                    unit = CleanUnit(ReadStringPath(status, "data.custom_currency_symbol"));
+                    rate = ReadDecimalPath(status, "data.custom_currency_exchange_rate") ?? 1m;
+                }
+                else if (string.Equals(displayType, "USD", StringComparison.OrdinalIgnoreCase)) unit = "USD";
+            }
+            if (rate <= 0m) rate = 1m;
+            return quota / divisor * rate;
+        }
+
+        private static Dictionary<string, object> ReadTokenStatus(string baseUrl)
+        {
+            string root = BuildBaseUrl(baseUrl, "");
+            string cacheKey;
+            using (System.Security.Cryptography.SHA256 hash = System.Security.Cryptography.SHA256.Create())
+                cacheKey = BitConverter.ToString(hash.ComputeHash(Encoding.UTF8.GetBytes(root))).Replace("-", "");
+            string directory = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),
+                "CodexQuotaMonitor", "balance-site-cache");
+            string path = Path.Combine(directory, cacheKey + ".json");
+            Dictionary<string, object> cached = null;
+            try
+            {
+                if (File.Exists(path) && new FileInfo(path).Length <= MaxResponseBytes)
+                {
+                    cached = new JavaScriptSerializer().DeserializeObject(File.ReadAllText(path, Encoding.UTF8))
+                        as Dictionary<string, object>;
+                    if (cached != null && DateTime.UtcNow - File.GetLastWriteTimeUtc(path) < TimeSpan.FromHours(1))
+                        return cached;
+                }
+            }
+            catch { }
+
+            Dictionary<string, object> status;
+            try { status = RequestJson(root + "/api/status", null, null); }
+            catch (InvalidOperationException) { return cached; }
+            if (!string.Equals(ReadStringPath(status, "success"), "True", StringComparison.OrdinalIgnoreCase))
+                return cached;
+            object rawData;
+            Dictionary<string, object> data = status.TryGetValue("data", out rawData)
+                ? rawData as Dictionary<string, object> : null;
+            if (data == null) return cached;
+
+            // Persist only public conversion settings, scoped to this API root.
+            Dictionary<string, object> conversion = new Dictionary<string, object>();
+            foreach (string key in new[] { "quota_per_unit", "quota_display_type", "usd_exchange_rate",
+                "custom_currency_symbol", "custom_currency_exchange_rate" })
+            {
+                object value;
+                if (data.TryGetValue(key, out value)) conversion[key] = value;
+            }
+            if (conversion.Count == 0) return cached;
+            status = new Dictionary<string, object> { { "success", true }, { "data", conversion } };
+            string temporaryPath = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+            try
+            {
+                Directory.CreateDirectory(directory);
+                File.WriteAllText(temporaryPath, new JavaScriptSerializer().Serialize(status), Encoding.UTF8);
+                if (File.Exists(path)) File.Replace(temporaryPath, path, null);
+                else File.Move(temporaryPath, path);
+            }
+            catch { }
+            finally
+            {
+                try { if (File.Exists(temporaryPath)) File.Delete(temporaryPath); }
+                catch { }
+            }
+            return status;
         }
 
         private static string BuildBaseUrl(string baseUrl, string path)
@@ -2170,7 +2311,7 @@ namespace CodexQuotaMonitor
             HttpWebRequest request = (HttpWebRequest)WebRequest.Create(uri);
             request.Method = "GET";
             request.Accept = "application/json";
-            request.UserAgent = "CodexQuotaMonitor/0.3.13";
+            request.UserAgent = "CodexQuotaMonitor/0.3.14";
             request.Timeout = 10000;
             request.ReadWriteTimeout = 10000;
             if (!string.IsNullOrWhiteSpace(secret))

@@ -73,9 +73,11 @@ Webhook 只保存在当前用户的：
 
 在主窗口点击“中转余额”，可以启用中转站余额查询。程序会读取当前 `~/.codex/config.toml`（或 `CODEX_HOME/config.toml`）中启用的 `model_provider`，并在该 provider 指向非官方地址时自动查询余额；切回官方 provider 后恢复显示 Codex 原生额度。
 
-支持 Sub2API 的 `/v1/usage`、New API 的 `/api/user/self`，以及可填写 URL 和 JSON 字段路径的自定义接口。留空 Base URL 和密钥时，程序尝试使用当前 provider 的 `base_url` 和 `experimental_bearer_token` 或 `env_key` 环境变量。New API 的 Access Token、User ID 可单独填写。设置窗口提供“测试查询”按钮。
+默认自动识别 New API 的 `/api/usage/token/` 和 Sub2API 的 `/v1/usage`，也支持使用账户 Access Token 的 New API `/api/user/self`，以及可填写 URL 和 JSON 字段路径的自定义接口。留空 Base URL 和密钥时，程序尝试使用当前 provider 的 `base_url` 和 `experimental_bearer_token` 或 `env_key` 环境变量。New API 的 Access Token、User ID 可单独填写。设置窗口提供“测试查询”按钮。
 
-沿用 Codex 的地址和密钥、且未填写 New API 用户 ID 时，名称为 Sub2API 的 provider 会使用 `/v1/usage`，兼容之前保存在 New API 模式下的配置。
+沿用 Codex 的地址和密钥、且未填写 New API 用户 ID 时，旧版保存的 Sub2API 或 New API 模式会自动识别查询接口。填写独立地址或凭证后，按所选方式查询。自动识别仅尝试上述两类 API Key 接口，失败时列出接口错误。
+
+令牌接口按 `data.total_available` 读取剩余额度。无限额度密钥改读 `data.user_quota.total_available` 中的账户余额，字段缺失时报告查询失败。程序从站点公开 `/api/status` 读取额度换算基数、显示币种和汇率。换算配置按站点缓存，每小时更新，请求失败时复用该站点上一次成功配置。首次查询且配置不可用时，按 500000 换算并使用设置中的备用单位，默认 USD。
 
 余额显示规则：大于 999 时显示“充足”；100 到 999 显示整数，10 到 99 显示一位小数，低于 10 显示两位小数。主窗口和悬停提示显示完整精度，托盘图标使用透明像素字遵循相同的精度规则。自定义接口默认读取 `balance` 字段，单位默认为 USD。
 
@@ -111,7 +113,7 @@ CodexQuotaMonitor.exe
 安装程序输出到：
 
 ```text
-release\CodexQuotaMonitor-0.3.13-Setup.exe
+release\CodexQuotaMonitor-0.3.14-Setup.exe
 ```
 
 安装为当前用户目录，不需要管理员权限；卸载入口位于 Windows 的“应用和功能”列表中。
