@@ -18,7 +18,7 @@
 ## 使用方法
 
 1. 先安装 Codex，并在当前 Windows 用户下登录 ChatGPT 账号。
-2. 从 GitHub Releases 下载 `CodexQuotaMonitor-0.3.12-Setup.exe` 并运行安装程序。
+2. 从 GitHub Releases 下载最新版 Windows 安装包并运行安装程序。
 3. 安装完成后，可以从开始菜单或桌面快捷方式启动。
 4. 关闭主窗口后，程序会继续运行在 Windows 通知区域。
 
@@ -27,7 +27,7 @@
 ## 启动设置
 
 - **开机自启**：将当前程序加入当前 Windows 用户的启动项。
-- **静默启动**：仅在开机自启时生效；开机后不显示主窗口，只在通知区域运行。手动双击程序仍会显示主窗口。
+- **静默启动**：默认开启，可在开机自启时直接进入通知区域。手动启动时显示主窗口，已在后台运行时可点击托盘图标打开。
 - 两个按钮同时位于主界面和托盘右键菜单，修改后立即生效。
 
 ## 系统要求
@@ -75,6 +75,8 @@ Webhook 只保存在当前用户的：
 
 支持 Sub2API 的 `/v1/usage`、New API 的 `/api/user/self`，以及可填写 URL 和 JSON 字段路径的自定义接口。留空 Base URL 和密钥时，程序尝试使用当前 provider 的 `base_url` 和 `experimental_bearer_token` 或 `env_key` 环境变量。New API 的 Access Token、User ID 可单独填写。设置窗口提供“测试查询”按钮。
 
+沿用 Codex 的地址和密钥、且未填写 New API 用户 ID 时，名称为 Sub2API 的 provider 会使用 `/v1/usage`，兼容之前保存在 New API 模式下的配置。
+
 余额显示规则：大于 999 时显示“充足”；100 到 999 显示整数，10 到 99 显示一位小数，低于 10 显示两位小数。主窗口和悬停提示显示完整精度，托盘图标使用透明像素字遵循相同的精度规则。自定义接口默认读取 `balance` 字段，单位默认为 USD。
 
 API 密钥和 Access Token 使用 Windows DPAPI 按当前用户加密保存在 `%APPDATA%\CodexQuotaMonitor\settings.json`。余额请求会按刷新间隔访问配置的第三方接口。
@@ -109,7 +111,7 @@ CodexQuotaMonitor.exe
 安装程序输出到：
 
 ```text
-release\CodexQuotaMonitor-0.3.12-Setup.exe
+release\CodexQuotaMonitor-0.3.13-Setup.exe
 ```
 
 安装为当前用户目录，不需要管理员权限；卸载入口位于 Windows 的“应用和功能”列表中。

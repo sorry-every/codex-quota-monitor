@@ -13,6 +13,13 @@ foreach ($fileName in @("CodexQuotaMonitor.exe", "codex-feishu-hook.ps1", "READM
 }
 Copy-Item -LiteralPath (Join-Path $payloadRoot "uninstall.ps1") -Destination $uninstallPath -Force
 
+$runKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Run"
+$runName = "CodexQuotaMonitor"
+$startupCommand = Get-ItemPropertyValue -LiteralPath $runKey -Name $runName -ErrorAction SilentlyContinue
+if ($startupCommand) {
+    Set-ItemProperty -LiteralPath $runKey -Name $runName -Value ('"{0}" --startup' -f $exePath)
+}
+
 $shell = New-Object -ComObject WScript.Shell
 $startMenuDir = Join-Path $env:APPDATA "Microsoft\Windows\Start Menu\Programs"
 New-Item -ItemType Directory -Path $startMenuDir -Force | Out-Null
@@ -39,7 +46,7 @@ if (-not [string]::IsNullOrWhiteSpace($desktopPath)) {
 $uninstallKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\CodexQuotaMonitor"
 New-Item -Path $uninstallKey -Force | Out-Null
 New-ItemProperty -Path $uninstallKey -Name "DisplayName" -Value "Codex 账号额度状态栏监控工具" -PropertyType String -Force | Out-Null
-New-ItemProperty -Path $uninstallKey -Name "DisplayVersion" -Value "0.3.12" -PropertyType String -Force | Out-Null
+New-ItemProperty -Path $uninstallKey -Name "DisplayVersion" -Value "0.3.13" -PropertyType String -Force | Out-Null
 New-ItemProperty -Path $uninstallKey -Name "Publisher" -Value "sorry-every" -PropertyType String -Force | Out-Null
 New-ItemProperty -Path $uninstallKey -Name "InstallLocation" -Value $installDir -PropertyType String -Force | Out-Null
 New-ItemProperty -Path $uninstallKey -Name "DisplayIcon" -Value $exePath -PropertyType String -Force | Out-Null

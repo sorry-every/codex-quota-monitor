@@ -48,8 +48,21 @@ namespace CodexQuotaMonitor
                 {
                     return;
                 }
-                bool silentStart = HasArgument(args, "--silent");
-                Application.Run(new MainForm(silentStart));
+                bool silentStart = HasArgument(args, "--silent")
+                    || (HasArgument(args, "--startup") && StartupSettings.ReadSilentStart());
+                if (silentStart)
+                {
+                    using (MainForm form = new MainForm(true))
+                    using (ApplicationContext context = new ApplicationContext())
+                    {
+                        form.Disposed += delegate { context.ExitThread(); };
+                        Application.Run(context);
+                    }
+                }
+                else
+                {
+                    Application.Run(new MainForm(false));
+                }
             }
         }
 
@@ -166,7 +179,6 @@ namespace CodexQuotaMonitor
         private bool _allowExit;
         private bool _shownBackgroundNotice;
         private bool _updatingStartupSettings;
-        private readonly bool _silentStart;
         private readonly ComboBox _quotaModeBox;
         private readonly ToolStripMenuItem[] _quotaModeItems = new ToolStripMenuItem[3];
         private string _quotaMode = StartupSettings.ReadQuotaMode();
@@ -182,7 +194,6 @@ namespace CodexQuotaMonitor
 
         public MainForm(bool silentStart)
         {
-            _silentStart = silentStart;
             Text = "Codex Quota";
             Font = _uiFont;
             BackColor = _pageColor;
@@ -194,7 +205,6 @@ namespace CodexQuotaMonitor
             MaximizeBox = false;
             StartPosition = FormStartPosition.CenterScreen;
             AutoScaleMode = AutoScaleMode.Dpi;
-            Opacity = _silentStart ? 0D : 1D;
 
             Panel header = new Panel();
             header.BackColor = _cardColor;
@@ -487,18 +497,14 @@ namespace CodexQuotaMonitor
             SyncRefreshIntervalControls();
 
             _dataService = new CodexDataService();
-            Shown += delegate
+            if (silentStart)
             {
-                RefreshQuotaAsync();
-                if (_silentStart)
-                {
-                    BeginInvoke(new Action(delegate
-                    {
-                        HideToTray(false);
-                        Opacity = 1D;
-                    }));
-                }
-            };
+                Application.Idle += RefreshOnStartup;
+            }
+            else
+            {
+                Shown += delegate { RefreshQuotaAsync(); };
+            }
             FormClosing += OnFormClosing;
             Resize += OnResize;
         }
@@ -507,6 +513,7 @@ namespace CodexQuotaMonitor
         {
             if (disposing)
             {
+                Application.Idle -= RefreshOnStartup;
                 _refreshTimer.Dispose();
                 _notifyIcon.Visible = false;
                 _notifyIcon.Dispose();
@@ -526,6 +533,12 @@ namespace CodexQuotaMonitor
             }
 
             base.Dispose(disposing);
+        }
+
+        private void RefreshOnStartup(object sender, EventArgs e)
+        {
+            Application.Idle -= RefreshOnStartup;
+            RefreshQuotaAsync();
         }
 
         private async void RefreshQuotaAsync()
@@ -786,7 +799,6 @@ namespace CodexQuotaMonitor
 
         private void ShowWindow()
         {
-            Opacity = 1D;
             Show();
             WindowState = FormWindowState.Normal;
             Activate();
@@ -1168,8 +1180,15 @@ namespace CodexQuotaMonitor
                     }
 
                     string number = percent.HasValue ? percent.Value.ToString(CultureInfo.InvariantCulture) : "--";
-                    float fontSize = number.Length >= 3 ? 20F : (number.Length == 2 ? 22F : 28F);
-                    DrawCenteredText(graphics, number, "Segoe UI", fontSize, new RectangleF(3F, 3F, 58F, 58F));
+                    float fontSize = number.Length >= 3 ? 28F : (number.Length == 2 ? 35F : 39F);
+                    using (Font font = new Font("Segoe UI", fontSize, FontStyle.Bold, GraphicsUnit.Pixel))
+                    using (Brush brush = new SolidBrush(Color.White))
+                    using (StringFormat format = StringFormat.GenericTypographic)
+                    {
+                        SizeF size = graphics.MeasureString(number, font, PointF.Empty, format);
+                        graphics.DrawString(number, font, brush,
+                            (64F - size.Width) / 2F, (64F - size.Height) / 2F - 1F, format);
+                    }
                 }
 
                 IntPtr handle = bitmap.GetHicon();
@@ -1300,32 +1319,7 @@ namespace CodexQuotaMonitor
             finally { font.Dispose(); }
         }
 
-        private static void DrawCenteredText(Graphics graphics, string value, string family, float size, RectangleF bounds)
-        {
-            Font font = new Font(family, size, FontStyle.Bold, GraphicsUnit.Pixel);
-            try
-            {
-                using (Brush brush = new SolidBrush(Color.White))
-                {
-                    StringFormat format = StringFormat.GenericTypographic;
-                    SizeF measured = graphics.MeasureString(value, font, PointF.Empty, format);
-                    while ((measured.Width > bounds.Width || measured.Height > bounds.Height) && size > 15F)
-                    {
-                        size -= 1F;
-                        font.Dispose();
-                        font = new Font(family, size, FontStyle.Bold, GraphicsUnit.Pixel);
-                        measured = graphics.MeasureString(value, font, PointF.Empty, format);
-                    }
-                    graphics.DrawString(value, font, brush,
-                        bounds.X + (bounds.Width - measured.Width) / 2F,
-                        bounds.Y + (bounds.Height - measured.Height) / 2F,
-                        format);
-                }
-            }
-            finally { font.Dispose(); }
-        }
-
-        private static Color GetStateColor(int value)
+        internal static Color GetStateColor(int value)
         {
             if (value <= 10)
             {
@@ -1581,15 +1575,8 @@ namespace CodexQuotaMonitor
         {
             try
             {
-                if (!File.Exists(SettingsPath))
-                {
-                    return false;
-                }
-
-                Dictionary<string, object> settings =
-                    Serializer.DeserializeObject(File.ReadAllText(SettingsPath, Encoding.UTF8)) as Dictionary<string, object>;
                 object rawValue;
-                if (settings != null && settings.TryGetValue("silentStart", out rawValue))
+                if (ReadSettings().TryGetValue("silentStart", out rawValue))
                 {
                     return Convert.ToBoolean(rawValue, CultureInfo.InvariantCulture);
                 }
@@ -1598,7 +1585,7 @@ namespace CodexQuotaMonitor
             {
             }
 
-            return false;
+            return true;
         }
 
         public static void Apply(bool autoStart, bool silentStart)
@@ -1613,7 +1600,7 @@ namespace CodexQuotaMonitor
                 if (autoStart)
                 {
                     string executablePath = Process.GetCurrentProcess().MainModule.FileName;
-                    string command = "\"" + executablePath + "\"" + (silentStart ? " --silent" : "");
+                    string command = "\"" + executablePath + "\" --startup";
                     key.SetValue(RunValueName, command, RegistryValueKind.String);
                 }
                 else
@@ -2014,6 +2001,12 @@ namespace CodexQuotaMonitor
         private const int MaxResponseBytes = 1024 * 1024;
         private const int QuotaUnitsPerUsd = 500000;
 
+        static ThirdPartyBalanceService()
+        {
+            // This executable is built with the .NET Framework compiler's legacy protocol defaults.
+            ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
+        }
+
         public static Task<QuotaSnapshot> FetchAsync(ThirdPartyBalanceSettings settings, bool allowOfficialProvider)
         {
             return Task.Run(delegate { return Fetch(settings, allowOfficialProvider); });
@@ -2048,15 +2041,24 @@ namespace CodexQuotaMonitor
                 throw new InvalidOperationException("测试前请填写中转站 Base URL，或先切换到第三方 provider。");
             }
 
+            string mode = settings.Mode;
+            if (mode == "newapi" && active != null && active.IsSub2Api
+                && string.IsNullOrWhiteSpace(settings.BaseUrl)
+                && string.IsNullOrWhiteSpace(settings.Secret)
+                && string.IsNullOrWhiteSpace(settings.UserId))
+            {
+                mode = "sub2api";
+            }
+
             string baseUrl = FirstNonEmpty(settings.BaseUrl, active == null ? null : active.BaseUrl);
             string url;
             Dictionary<string, object> response;
-            if (settings.Mode == "newapi")
+            if (mode == "newapi")
             {
                 url = BuildBaseUrl(baseUrl, "/api/user/self");
                 response = RequestJson(url, ResolveSecret(settings, active, url), settings.UserId);
             }
-            else if (settings.Mode == "custom")
+            else if (mode == "custom")
             {
                 url = FirstNonEmpty(settings.EndpointUrl,
                     string.IsNullOrWhiteSpace(baseUrl) ? null : BuildBaseUrl(baseUrl, "/user/balance"));
@@ -2072,7 +2074,7 @@ namespace CodexQuotaMonitor
 
             decimal balance;
             string unit;
-            if (settings.Mode == "newapi")
+            if (mode == "newapi")
             {
                 object success;
                 if (response.TryGetValue("success", out success) && success is bool && !(bool)success)
@@ -2087,7 +2089,7 @@ namespace CodexQuotaMonitor
                 balance = rawQuota.Value / QuotaUnitsPerUsd;
                 unit = "USD";
             }
-            else if (settings.Mode == "custom")
+            else if (mode == "custom")
             {
                 decimal? value = ReadDecimalPath(response, settings.JsonPath);
                 if (!value.HasValue)
@@ -2098,7 +2100,9 @@ namespace CodexQuotaMonitor
             else
             {
                 decimal? value = ReadDecimalPath(response, "remaining");
+                if (!value.HasValue) value = ReadDecimalPath(response, "balance");
                 if (!value.HasValue) value = ReadDecimalPath(response, "data.remaining");
+                if (!value.HasValue) value = ReadDecimalPath(response, "data.balance");
                 if (!value.HasValue) value = ReadDecimalPath(response, "quota.remaining");
                 if (value.HasValue)
                 {
@@ -2109,7 +2113,7 @@ namespace CodexQuotaMonitor
                     decimal? limit = ReadDecimalPath(response, "quota.limit");
                     decimal? used = ReadDecimalPath(response, "quota.used");
                     if (!limit.HasValue || !used.HasValue)
-                        throw new InvalidOperationException("Sub2API 响应中缺少 remaining 或 quota.limit/quota.used。");
+                        throw new InvalidOperationException("Sub2API 响应中缺少余额或剩余额度字段。");
                     balance = limit.Value - used.Value;
                 }
                 unit = FirstNonEmpty(ReadStringPath(response, "unit"), ReadStringPath(response, "quota.unit"), "USD");
@@ -2121,7 +2125,7 @@ namespace CodexQuotaMonitor
                 BalanceAmount = balance,
                 BalanceUnit = CleanUnit(unit),
                 Email = "第三方 API · " + (active == null || string.IsNullOrWhiteSpace(active.Name) ? "当前 provider" : active.Name),
-                Plan = settings.Mode == "newapi" ? "New API" : (settings.Mode == "custom" ? "自定义 JSON" : "Sub2API")
+                Plan = mode == "newapi" ? "New API" : (mode == "custom" ? "自定义 JSON" : "Sub2API")
             };
         }
 
@@ -2166,7 +2170,7 @@ namespace CodexQuotaMonitor
             HttpWebRequest request = (HttpWebRequest)WebRequest.Create(uri);
             request.Method = "GET";
             request.Accept = "application/json";
-            request.UserAgent = "CodexQuotaMonitor/0.3.12";
+            request.UserAgent = "CodexQuotaMonitor/0.3.13";
             request.Timeout = 10000;
             request.ReadWriteTimeout = 10000;
             if (!string.IsNullOrWhiteSpace(secret))
@@ -2304,6 +2308,7 @@ namespace CodexQuotaMonitor
     internal sealed class CodexProviderConfiguration
     {
         public string Name { get; private set; }
+        public bool IsSub2Api { get; private set; }
         public string BaseUrl { get; private set; }
         public string EnvKey { get; private set; }
         public string ApiKey { get; private set; }
@@ -2335,6 +2340,7 @@ namespace CodexQuotaMonitor
 
             string activeName = "openai";
             string currentSection = null;
+            string providerLabel = null;
             string baseUrl = null;
             string envKey = null;
             string bearerToken = null;
@@ -2361,6 +2367,8 @@ namespace CodexQuotaMonitor
                 }
                 if (string.Equals(currentSection, activeName, StringComparison.OrdinalIgnoreCase))
                 {
+                    string parsedLabel = ParseTomlString(line, "name");
+                    if (parsedLabel != null) providerLabel = parsedLabel;
                     string parsedBase = ParseTomlString(line, "base_url");
                     if (parsedBase != null) baseUrl = parsedBase;
                     string parsedEnv = ParseTomlString(line, "env_key");
@@ -2379,7 +2387,15 @@ namespace CodexQuotaMonitor
                 if (string.IsNullOrWhiteSpace(apiKey))
                     apiKey = Environment.GetEnvironmentVariable(envKey, EnvironmentVariableTarget.Machine);
             }
-            return new CodexProviderConfiguration { Name = activeName, BaseUrl = baseUrl, EnvKey = envKey, ApiKey = apiKey };
+            return new CodexProviderConfiguration
+            {
+                Name = activeName,
+                IsSub2Api = string.Equals(activeName, "Sub2API", StringComparison.OrdinalIgnoreCase)
+                    || string.Equals(providerLabel, "Sub2API", StringComparison.OrdinalIgnoreCase),
+                BaseUrl = baseUrl,
+                EnvKey = envKey,
+                ApiKey = apiKey
+            };
         }
 
         private static string ParseTomlString(string line, string key)
