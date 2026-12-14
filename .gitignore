@@ -12,3 +12,7 @@ installer/*.sed
 .vs/
 *.user
 *.suo
+macos/build/
+macos/CodexQuotaMonitor/.build/
+__pycache__/
+*.pyc

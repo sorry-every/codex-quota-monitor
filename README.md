@@ -1,6 +1,8 @@
 # Codex 账号额度状态栏监控工具
 
-一个轻量的 Windows 托盘工具，用于读取当前 Codex 登录账号的剩余额度，并在通知区域以圆环数字显示。
+一个用于读取 Codex 账号额度和中转站余额的桌面工具。Windows 版在通知区域显示额度，macOS 版在菜单栏显示额度并提供主窗口。
+
+macOS 版的安装和功能说明见 [macOS README](macos/README.md)。
 
 ## 功能
 
