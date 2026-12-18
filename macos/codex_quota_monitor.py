@@ -136,7 +136,18 @@ def main():
 
 def notification_paths():
     support = os.path.join(os.path.expanduser('~/Library/Application Support'), 'CodexQuotaMonitor')
-    return support, os.path.join(support, 'feishu.json'), os.path.join(support, 'codex-feishu-hook.py')
+    return support, os.path.join(support, 'feishu-settings.json'), os.path.join(support, 'codex-feishu-hook.py')
+
+def device_name():
+    configured = os.environ.get('CODEX_QUOTA_DEVICE_NAME', '').strip()
+    if configured:
+        return configured
+    _, settings_path, _ = notification_paths()
+    try:
+        with open(settings_path, encoding='utf-8') as settings_file:
+            return str(json.load(settings_file).get('device_name', '')).strip()
+    except (OSError, ValueError, AttributeError):
+        return ''
 
 def read_webhook():
     service = 'com.sorry-every.codex-quota-monitor.feishu'
@@ -218,13 +229,10 @@ def send_feishu(event, webhook, timeout=10):
     if event_type and event_type != 'agent-turn-complete':
         return False
     last = str(event.get('last-assistant-message') or 'Codex 本次任务已完成。')
-    task = event.get('input-messages') or []
-    task_name = str(task[0]) if task else '未命名任务'
-    task_name = re.sub(r'\s+', ' ', task_name).strip()[:120]
-    failed = bool(event.get('error')) or re.search(r'fail|error|exception|cancel|abort|失败|错误|异常', str(event.get('status', '')).lower() + ' ' + str(event.get('result', '')).lower()) is not None or re.search(r'^\s*(error|failed|failure|exception|traceback|错误|失败|报错|异常)\s*[:：]', last, re.I | re.M) is not None
     if len(last) > 6000:
         last = last[:6000] + '\n…内容已截断'
-    text = ('执行失败' if failed else '执行完成') + '\n项目：' + task_name + '\n结果：\n' + last
+    device = device_name() or os.environ.get('HOSTNAME') or os.uname().nodename
+    text = '【' + device + '】\n【' + last + '】'
     payload = json.dumps({'msg_type': 'text', 'content': {'text': text}}, ensure_ascii=False).encode('utf-8')
     request = urllib.request.Request(webhook.strip(), data=payload, headers={'Content-Type': 'application/json; charset=utf-8'}, method='POST')
     with urllib.request.urlopen(request, timeout=timeout) as response:

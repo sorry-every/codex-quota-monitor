@@ -4,7 +4,7 @@
 
 中转站支持自动识别 New API 令牌余额和 Sub2API，也支持 New API 账户及自定义 JSON 接口。地址和密钥留空时使用当前 Codex provider 配置。手动填写的密钥存储在 macOS 钥匙串中。
 
-主窗口中的“飞书通知”可保存飞书自定义机器人的 Webhook、启用 Codex 任务完成/失败通知，并发送测试消息。Webhook 保存在 macOS 钥匙串。启用时会备份 `~/.codex/config.toml`，并串接保留现有的 Codex `notify` 命令。
+主窗口中的“飞书通知”可填写消息中显示的设备名，保存飞书自定义机器人的 Webhook、启用 Codex 任务完成/失败通知，并发送测试消息。通知正文按两行展示，第一行为 `【设备名】`，第二行为 `【Codex 最后一条回复】`，不附加字段标签。Webhook 保存在 macOS 钥匙串。启用时会备份 `~/.codex/config.toml`，并串接保留现有的 Codex `notify` 命令。
 
 ## 安装
 

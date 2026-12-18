@@ -6,7 +6,7 @@
 @property NSWindow *window;
 @property NSWindow *settings;
 @property NSWindow *feishuSettings;
-@property NSTextField *account, *value, *detail, *status, *base, *endpoint, *path, *unit, *userID, *feishuStatus;
+@property NSTextField *account, *value, *detail, *status, *base, *endpoint, *path, *unit, *userID, *feishuStatus, *deviceName;
 @property NSSecureTextField *secret;
 @property NSSecureTextField *webhook;
 @property NSPopUpButton *mode, *period;
@@ -96,12 +96,14 @@
     if (status==errSecItemNotFound && webhook.length) { NSMutableDictionary *item=[query mutableCopy]; item[(__bridge id)kSecValueData]=data; SecItemAdd((__bridge CFDictionaryRef)item,NULL); }
 }
 - (void)showFeishuSettings:(id)sender {
-    self.feishuSettings=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,470,220) styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
+    self.feishuSettings=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,470,260) styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
     self.feishuSettings.title=@"飞书任务通知"; [self.feishuSettings center]; NSView *view=self.feishuSettings.contentView;
-    [view addSubview:[self label:@"Codex 任务完成或失败后发送飞书通知" frame:NSMakeRect(22,172,425,24) size:14]];
-    [view addSubview:[self label:@"机器人 Webhook" frame:NSMakeRect(22,126,130,24) size:13]];
-    self.webhook=[[NSSecureTextField alloc] initWithFrame:NSMakeRect(150,124,295,28)]; self.webhook.placeholderString=@"https://open.feishu.cn/open-apis/bot/v2/hook/…"; self.webhook.stringValue=[self feishuWebhook]; [view addSubview:self.webhook];
-    self.feishuStatus=[self label:@"Webhook 使用 macOS 钥匙串保存。启用时会更新 Codex notify 配置并创建备份。" frame:NSMakeRect(22,84,425,32) size:11]; self.feishuStatus.lineBreakMode=NSLineBreakByWordWrapping; self.feishuStatus.maximumNumberOfLines=2; [view addSubview:self.feishuStatus];
+    [view addSubview:[self label:@"Codex 任务完成或失败后发送飞书通知" frame:NSMakeRect(22,214,425,24) size:14]];
+    [view addSubview:[self label:@"飞书消息设备名" frame:NSMakeRect(22,176,125,24) size:13]];
+    self.deviceName=[[NSTextField alloc] initWithFrame:NSMakeRect(150,174,295,28)]; self.deviceName.placeholderString=@"例如：工作 MacBook"; self.deviceName.stringValue=[[NSUserDefaults standardUserDefaults] stringForKey:@"feishuDeviceName"] ?: @""; [view addSubview:self.deviceName];
+    [view addSubview:[self label:@"机器人 Webhook" frame:NSMakeRect(22,136,125,24) size:13]];
+    self.webhook=[[NSSecureTextField alloc] initWithFrame:NSMakeRect(150,134,295,28)]; self.webhook.placeholderString=@"https://open.feishu.cn/open-apis/bot/v2/hook/…"; self.webhook.stringValue=[self feishuWebhook]; [view addSubview:self.webhook];
+    self.feishuStatus=[self label:@"通知正文格式为【设备名】+【最后回复内容】。Webhook 由 macOS 钥匙串保存。" frame:NSMakeRect(22,84,425,32) size:11]; self.feishuStatus.lineBreakMode=NSLineBreakByWordWrapping; self.feishuStatus.maximumNumberOfLines=2; [view addSubview:self.feishuStatus];
     [view addSubview:[self button:@"保存并启用" action:@selector(saveFeishuSettings:) frame:NSMakeRect(180,28,120,32)]];
     [view addSubview:[self button:@"发送测试" action:@selector(testFeishu:) frame:NSMakeRect(315,28,130,32)]];
     [NSApp activateIgnoringOtherApps:YES]; [self.feishuSettings makeKeyAndOrderFront:nil];
@@ -110,7 +112,7 @@
 - (BOOL)runHookCommand:(NSArray *)arguments testMode:(BOOL)test error:(NSString **)errorText {
     NSTask *task=[NSTask new]; task.executableURL=[NSURL fileURLWithPath:@"/usr/bin/python3"]; task.arguments=[@[[self hookScriptPath]] arrayByAddingObjectsFromArray:arguments];
     NSMutableDictionary *environment=[NSProcessInfo.processInfo.environment mutableCopy];
-    if (test) { NSDictionary *event=@{@"type":@"agent-turn-complete",@"turn-id":@"codex-quota-monitor-test",@"input-messages":@[@"Codex Quota Monitor 通知链路测试"],@"last-assistant-message":@"这是一条通过 Codex notify 回调脚本发送的测试消息。"}; NSData *eventData=[NSJSONSerialization dataWithJSONObject:event options:NSJSONWritingFragmentsAllowed error:nil]; environment[@"CODEX_QUOTA_TEST_MODE"]=@"1"; environment[@"CODEX_QUOTA_TEST_EVENT"]=[[NSString alloc] initWithData:eventData encoding:NSUTF8StringEncoding]; environment[@"CODEX_QUOTA_TEST_WEBHOOK"]=[self.webhook.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]; }
+    if (test) { NSDictionary *event=@{@"type":@"agent-turn-complete",@"turn-id":@"codex-quota-monitor-test",@"input-messages":@[@"Codex Quota Monitor 通知链路测试"],@"last-assistant-message":@"飞书任务通知测试成功。"}; NSData *eventData=[NSJSONSerialization dataWithJSONObject:event options:NSJSONWritingFragmentsAllowed error:nil]; environment[@"CODEX_QUOTA_TEST_MODE"]=@"1"; environment[@"CODEX_QUOTA_TEST_EVENT"]=[[NSString alloc] initWithData:eventData encoding:NSUTF8StringEncoding]; environment[@"CODEX_QUOTA_TEST_WEBHOOK"]=[self.webhook.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]; environment[@"CODEX_QUOTA_DEVICE_NAME"]=[self.deviceName.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]; }
     task.environment=environment; NSPipe *output=[NSPipe pipe]; task.standardOutput=output; task.standardError=output; NSError *launchError=nil;
     if (![task launchAndReturnError:&launchError]) { if (errorText) *errorText=launchError.localizedDescription; return NO; }
     NSData *data=[[output fileHandleForReading] readDataToEndOfFile]; [task waitUntilExit];
@@ -120,6 +122,12 @@
 - (void)saveFeishuSettings:(id)sender {
     NSString *webhook=[self.webhook.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
     if (![webhook hasPrefix:@"https://"] || ![webhook containsString:@"/open-apis/bot/"]) { self.feishuStatus.stringValue=@"请填写有效的飞书自定义机器人 HTTPS Webhook。"; return; }
+    NSString *device=[self.deviceName.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
+    [[NSUserDefaults standardUserDefaults] setObject:device forKey:@"feishuDeviceName"];
+    NSArray *supportPaths=NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory,NSUserDomainMask,YES); NSString *support=[[supportPaths firstObject] stringByAppendingPathComponent:@"CodexQuotaMonitor"];
+    [[NSFileManager defaultManager] createDirectoryAtPath:support withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions:@0700} error:nil];
+    NSData *settingsData=[NSJSONSerialization dataWithJSONObject:@{@"device_name":device} options:NSJSONWritingPrettyPrinted error:nil];
+    [settingsData writeToFile:[support stringByAppendingPathComponent:@"feishu-settings.json"] options:NSDataWritingAtomic error:nil];
     [self saveFeishuWebhook:webhook]; NSString *error=nil;
     if (![self runHookCommand:@[@"--install-hook"] testMode:NO error:&error]) { self.feishuStatus.stringValue=[@"启用失败：" stringByAppendingString:error ?: @"未知错误"]; return; }
     self.feishuStatus.stringValue=@"已启用。Codex 任务完成或失败时会发送通知。配置备份已保存在 config.toml.bak-*。";
