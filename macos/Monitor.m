@@ -24,7 +24,32 @@
 - (NSTextField *)textField:(NSRect)frame placeholder:(NSString *)placeholder {
     NSTextField *field = [[NSTextField alloc] initWithFrame:frame]; field.placeholderString = placeholder; return field;
 }
+- (NSMenu *)textEditingMenu {
+    NSMenu *menu=[NSMenu new];
+    NSMenuItem *cut=[[NSMenuItem alloc] initWithTitle:@"剪切" action:@selector(cut:) keyEquivalent:@""]; [menu addItem:cut];
+    NSMenuItem *copy=[[NSMenuItem alloc] initWithTitle:@"拷贝" action:@selector(copy:) keyEquivalent:@""]; [menu addItem:copy];
+    NSMenuItem *paste=[[NSMenuItem alloc] initWithTitle:@"粘贴" action:@selector(paste:) keyEquivalent:@""]; [menu addItem:paste];
+    [menu addItem:[NSMenuItem separatorItem]];
+    NSMenuItem *selectAll=[[NSMenuItem alloc] initWithTitle:@"全选" action:@selector(selectAll:) keyEquivalent:@""]; [menu addItem:selectAll];
+    return menu;
+}
+- (void)installEditMenu {
+    NSMenu *mainMenu=[NSMenu new];
+    NSMenuItem *appItem=[NSMenuItem new]; NSMenu *appMenu=[NSMenu new];
+    NSString *appName=[[NSProcessInfo processInfo] processName];
+    NSMenuItem *quit=[[NSMenuItem alloc] initWithTitle:[@"退出 " stringByAppendingString:appName] action:@selector(terminate:) keyEquivalent:@"q"]; [appMenu addItem:quit]; appItem.submenu=appMenu; [mainMenu addItem:appItem];
+    NSMenuItem *editItem=[NSMenuItem new]; NSMenu *editMenu=[[NSMenu alloc] initWithTitle:@"编辑"];
+    NSMenuItem *undo=[[NSMenuItem alloc] initWithTitle:@"撤销" action:@selector(undo:) keyEquivalent:@"z"]; [editMenu addItem:undo];
+    NSMenuItem *redo=[[NSMenuItem alloc] initWithTitle:@"重做" action:@selector(redo:) keyEquivalent:@"Z"]; [editMenu addItem:redo]; [editMenu addItem:[NSMenuItem separatorItem]];
+    NSMenuItem *cut=[[NSMenuItem alloc] initWithTitle:@"剪切" action:@selector(cut:) keyEquivalent:@"x"]; [editMenu addItem:cut];
+    NSMenuItem *copy=[[NSMenuItem alloc] initWithTitle:@"拷贝" action:@selector(copy:) keyEquivalent:@"c"]; [editMenu addItem:copy];
+    NSMenuItem *paste=[[NSMenuItem alloc] initWithTitle:@"粘贴" action:@selector(paste:) keyEquivalent:@"v"]; [editMenu addItem:paste];
+    [editMenu addItem:[NSMenuItem separatorItem]];
+    NSMenuItem *selectAll=[[NSMenuItem alloc] initWithTitle:@"全选" action:@selector(selectAll:) keyEquivalent:@"a"]; [editMenu addItem:selectAll]; editItem.submenu=editMenu; [mainMenu addItem:editItem];
+    NSApp.mainMenu=mainMenu;
+}
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
+    [self installEditMenu];
     self.item = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength]; self.item.button.title = @"◉ --";
     NSMenu *menu = [NSMenu new];
     NSMenuItem *open = [[NSMenuItem alloc] initWithTitle:@"打开主窗口" action:@selector(show:) keyEquivalent:@""]; open.target = self; [menu addItem:open];
@@ -100,9 +125,9 @@
     self.feishuSettings.title=@"飞书任务通知"; [self.feishuSettings center]; NSView *view=self.feishuSettings.contentView;
     [view addSubview:[self label:@"Codex 任务完成或失败后发送飞书通知" frame:NSMakeRect(22,214,425,24) size:14]];
     [view addSubview:[self label:@"飞书消息设备名" frame:NSMakeRect(22,176,125,24) size:13]];
-    self.deviceName=[[NSTextField alloc] initWithFrame:NSMakeRect(150,174,295,28)]; self.deviceName.placeholderString=@"例如：工作 MacBook"; self.deviceName.stringValue=[[NSUserDefaults standardUserDefaults] stringForKey:@"feishuDeviceName"] ?: @""; [view addSubview:self.deviceName];
+    self.deviceName=[[NSTextField alloc] initWithFrame:NSMakeRect(150,174,295,28)]; self.deviceName.placeholderString=@"例如：工作 MacBook"; self.deviceName.stringValue=[[NSUserDefaults standardUserDefaults] stringForKey:@"feishuDeviceName"] ?: @""; self.deviceName.menu=[self textEditingMenu]; [view addSubview:self.deviceName];
     [view addSubview:[self label:@"机器人 Webhook" frame:NSMakeRect(22,136,125,24) size:13]];
-    self.webhook=[[NSSecureTextField alloc] initWithFrame:NSMakeRect(150,134,295,28)]; self.webhook.placeholderString=@"https://open.feishu.cn/open-apis/bot/v2/hook/…"; self.webhook.stringValue=[self feishuWebhook]; [view addSubview:self.webhook];
+    self.webhook=[[NSSecureTextField alloc] initWithFrame:NSMakeRect(150,134,295,28)]; self.webhook.placeholderString=@"https://open.feishu.cn/open-apis/bot/v2/hook/…"; self.webhook.stringValue=[self feishuWebhook]; self.webhook.menu=[self textEditingMenu]; [view addSubview:self.webhook];
     self.feishuStatus=[self label:@"通知正文格式为【设备名】+【最后回复内容】。Webhook 由 macOS 钥匙串保存。" frame:NSMakeRect(22,84,425,32) size:11]; self.feishuStatus.lineBreakMode=NSLineBreakByWordWrapping; self.feishuStatus.maximumNumberOfLines=2; [view addSubview:self.feishuStatus];
     [view addSubview:[self button:@"保存并启用" action:@selector(saveFeishuSettings:) frame:NSMakeRect(180,28,120,32)]];
     [view addSubview:[self button:@"发送测试" action:@selector(testFeishu:) frame:NSMakeRect(315,28,130,32)]];
