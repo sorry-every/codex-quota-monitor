@@ -62,7 +62,7 @@
 }
 - (void)buildWindow {
     self.window = [[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,440,440) styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable|NSWindowStyleMaskMiniaturizable backing:NSBackingStoreBuffered defer:NO];
-    self.window.title = @"Codex Quota"; self.window.delegate = self; [self.window center];
+    self.window.releasedWhenClosed = NO; self.window.title = @"Codex Quota"; self.window.delegate = self; [self.window center];
     NSView *view = self.window.contentView;
     NSTextField *title = [self label:@"Codex Quota" frame:NSMakeRect(25,385,390,30) size:22]; title.font=[NSFont boldSystemFontOfSize:22]; [view addSubview:title];
     self.account=[self label:@"正在读取当前账号…" frame:NSMakeRect(25,355,390,24) size:13]; [view addSubview:self.account];
@@ -90,8 +90,9 @@
     if (status==errSecItemNotFound && secret.length) { NSMutableDictionary *item=[query mutableCopy]; item[(__bridge id)kSecValueData]=data; SecItemAdd((__bridge CFDictionaryRef)item,NULL); }
 }
 - (void)showSettings:(id)sender {
+    if (self.settings) { [NSApp activateIgnoringOtherApps:YES]; [self.settings makeKeyAndOrderFront:nil]; return; }
     NSUserDefaults *defaults=NSUserDefaults.standardUserDefaults;
-    self.settings=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,480,410) styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO]; self.settings.title=@"中转余额设置"; [self.settings center]; NSView *view=self.settings.contentView;
+    self.settings=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,480,410) styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO]; self.settings.releasedWhenClosed=NO; self.settings.title=@"中转余额设置"; [self.settings center]; NSView *view=self.settings.contentView;
     self.enabled=[NSButton checkboxWithTitle:@"启用中转站余额查询" target:nil action:nil]; self.enabled.frame=NSMakeRect(22,370,400,24); self.enabled.state=[defaults objectForKey:@"enabled"] ? [defaults boolForKey:@"enabled"] : YES; [view addSubview:self.enabled];
     NSArray *labels=@[@"查询方式",@"Base URL",@"API 密钥 / Access Token",@"New API 用户 ID",@"自定义查询 URL",@"JSON 字段路径",@"备用单位"];
     for (NSInteger i=0;i<labels.count;i++) [view addSubview:[self label:labels[i] frame:NSMakeRect(22,328-i*40,150,24) size:13]];
@@ -121,8 +122,9 @@
     if (status==errSecItemNotFound && webhook.length) { NSMutableDictionary *item=[query mutableCopy]; item[(__bridge id)kSecValueData]=data; SecItemAdd((__bridge CFDictionaryRef)item,NULL); }
 }
 - (void)showFeishuSettings:(id)sender {
+    if (self.feishuSettings) { [NSApp activateIgnoringOtherApps:YES]; [self.feishuSettings makeKeyAndOrderFront:nil]; return; }
     self.feishuSettings=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,470,260) styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
-    self.feishuSettings.title=@"飞书任务通知"; [self.feishuSettings center]; NSView *view=self.feishuSettings.contentView;
+    self.feishuSettings.releasedWhenClosed=NO; self.feishuSettings.title=@"飞书任务通知"; [self.feishuSettings center]; NSView *view=self.feishuSettings.contentView;
     [view addSubview:[self label:@"Codex 任务完成或失败后发送飞书通知" frame:NSMakeRect(22,214,425,24) size:14]];
     [view addSubview:[self label:@"飞书消息设备名" frame:NSMakeRect(22,176,125,24) size:13]];
     self.deviceName=[[NSTextField alloc] initWithFrame:NSMakeRect(150,174,295,28)]; self.deviceName.placeholderString=@"例如：工作 MacBook"; self.deviceName.stringValue=[[NSUserDefaults standardUserDefaults] stringForKey:@"feishuDeviceName"] ?: @""; self.deviceName.menu=[self textEditingMenu]; [view addSubview:self.deviceName];
