@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import json, os, re, subprocess, sys, time, urllib.request, urllib.parse
+import fcntl, json, os, re, subprocess, sys, time, urllib.request, urllib.parse
 
 CODEX = os.environ.get('CODEX_QUOTA_CODEX_PATH', '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex')
 
@@ -150,11 +150,13 @@ def device_name():
         return ''
 
 def read_webhook():
-    service = 'com.sorry-every.codex-quota-monitor.feishu'
-    result = subprocess.run(['/usr/bin/security', 'find-generic-password', '-s', service, '-a', 'webhook', '-w'], capture_output=True, text=True)
-    if result.returncode:
+    executable = os.path.expanduser('~/Applications/CodexQuotaMonitor.app/Contents/MacOS/CodexQuotaMonitor')
+    try:
+        result = subprocess.run([executable, '--read-feishu'], capture_output=True, text=True, timeout=3)
+        return result.stdout.strip() if result.returncode == 0 else ''
+    except (OSError, subprocess.TimeoutExpired):
         return ''
-    return result.stdout.strip()
+
 
 def install_notify_hook():
     support, _, hook_path = notification_paths()
@@ -252,12 +254,25 @@ def notification_main(args):
         args = args[1:]
         raw_event = args[-1] if args else ''
         support, _, _ = notification_paths()
+        os.makedirs(support, mode=0o700, exist_ok=True)
+        dispatch_lock = open(os.path.join(support, 'notify-dispatch.lock'), 'a')
+        try:
+            fcntl.flock(dispatch_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            dispatch_lock.close()
+            return 0
         try:
             with open(os.path.join(support, 'notify-chain.json'), encoding='utf-8') as chain_file:
                 chain = json.load(chain_file)
         except (OSError, ValueError):
             chain = []
         for command in chain:
+            command = list(command)
+            if '--previous-notify' in command:
+                index = command.index('--previous-notify')
+                del command[index:index + 2]
+            if any('codex-feishu-hook.py' in part for part in command):
+                continue
             try:
                 subprocess.run(command + args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20, check=False)
             except Exception:

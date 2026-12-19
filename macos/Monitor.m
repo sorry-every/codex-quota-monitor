@@ -79,7 +79,7 @@
 - (void)show:(id)sender { [NSApp activateIgnoringOtherApps:YES]; [self.window makeKeyAndOrderFront:nil]; }
 - (void)periodChanged:(id)sender { [[NSUserDefaults standardUserDefaults] setInteger:self.period.indexOfSelectedItem forKey:@"period"]; [self refresh:nil]; }
 - (NSString *)storedSecret {
-    NSDictionary *query=@{(__bridge id)kSecClass:(__bridge id)kSecClassGenericPassword, (__bridge id)kSecAttrService:@"com.sorry-every.codex-quota-monitor", (__bridge id)kSecAttrAccount:@"relay", (__bridge id)kSecReturnData:@YES};
+    NSDictionary *query=@{(__bridge id)kSecClass:(__bridge id)kSecClassGenericPassword, (__bridge id)kSecAttrService:@"com.sorry-every.codex-quota-monitor", (__bridge id)kSecAttrAccount:@"relay", (__bridge id)kSecUseAuthenticationUI:(__bridge id)kSecUseAuthenticationUIFail, (__bridge id)kSecReturnData:@YES};
     CFTypeRef result=NULL; if (SecItemCopyMatching((__bridge CFDictionaryRef)query,&result)!=errSecSuccess) return @"";
     NSData *data=CFBridgingRelease(result); return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"";
 }
@@ -111,7 +111,7 @@
     [d setObject:self.base.stringValue forKey:@"base"]; [d setObject:self.userID.stringValue forKey:@"userID"]; [d setObject:self.endpoint.stringValue forKey:@"endpoint"]; [d setObject:self.path.stringValue forKey:@"path"]; [d setObject:self.unit.stringValue forKey:@"unit"]; [self saveSecret:self.secret.stringValue]; [self.settings close]; [self refresh:nil];
 }
 - (NSString *)feishuWebhook {
-    NSDictionary *query=@{(__bridge id)kSecClass:(__bridge id)kSecClassGenericPassword, (__bridge id)kSecAttrService:@"com.sorry-every.codex-quota-monitor.feishu", (__bridge id)kSecAttrAccount:@"webhook", (__bridge id)kSecReturnData:@YES};
+    NSDictionary *query=@{(__bridge id)kSecClass:(__bridge id)kSecClassGenericPassword, (__bridge id)kSecAttrService:@"com.sorry-every.codex-quota-monitor.feishu", (__bridge id)kSecAttrAccount:@"webhook", (__bridge id)kSecUseAuthenticationUI:(__bridge id)kSecUseAuthenticationUIFail, (__bridge id)kSecReturnData:@YES};
     CFTypeRef result=NULL; if (SecItemCopyMatching((__bridge CFDictionaryRef)query,&result)!=errSecSuccess) return @"";
     NSData *data=CFBridgingRelease(result); return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"";
 }
@@ -194,4 +194,4 @@
     });
 }
 @end
-int main(int argc, const char *argv[]) { @autoreleasepool { NSApplication *app=NSApplication.sharedApplication; [app setActivationPolicy:NSApplicationActivationPolicyAccessory]; Monitor *delegate=[Monitor new]; app.delegate=delegate; [app run]; } return 0; }
+int main(int argc, const char *argv[]) { @autoreleasepool { if (argc > 1 && strcmp(argv[1], "--read-feishu") == 0) { Monitor *reader=[Monitor new]; NSString *webhook=[reader feishuWebhook]; if (webhook.length) { printf("%s", webhook.UTF8String); return 0; } return 1; } NSApplication *app=NSApplication.sharedApplication; [app setActivationPolicy:NSApplicationActivationPolicyAccessory]; Monitor *delegate=[Monitor new]; app.delegate=delegate; [app run]; } return 0; }
