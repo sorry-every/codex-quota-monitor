@@ -1,5 +1,5 @@
 #import <Cocoa/Cocoa.h>
-#import <Security/Security.h>
+#import <sys/stat.h>
 
 @interface Monitor : NSObject <NSApplicationDelegate, NSWindowDelegate>
 @property NSStatusItem *item;
@@ -50,6 +50,13 @@
 }
 - (void)applicationDidFinishLaunching:(NSNotification *)note {
     [self installEditMenu];
+    // A drag-and-drop upgrade must also replace the old background script.
+    NSString *hook=[[self supportDirectory] stringByAppendingPathComponent:@"codex-feishu-hook.py"];
+    if ([NSFileManager.defaultManager fileExistsAtPath:hook]) {
+        NSTask *update=[NSTask new]; update.executableURL=[NSURL fileURLWithPath:@"/usr/bin/python3"];
+        update.arguments=@[[self hookScriptPath], @"--update-hook"];
+        [update launchAndReturnError:NULL];
+    }
     self.item = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength]; self.item.button.title = @"◉ --";
     NSMenu *menu = [NSMenu new];
     NSMenuItem *open = [[NSMenuItem alloc] initWithTitle:@"打开主窗口" action:@selector(show:) keyEquivalent:@""]; open.target = self; [menu addItem:open];
@@ -78,16 +85,29 @@
 - (BOOL)windowShouldClose:(NSWindow *)sender { [sender orderOut:nil]; return NO; }
 - (void)show:(id)sender { [NSApp activateIgnoringOtherApps:YES]; [self.window makeKeyAndOrderFront:nil]; }
 - (void)periodChanged:(id)sender { [[NSUserDefaults standardUserDefaults] setInteger:self.period.indexOfSelectedItem forKey:@"period"]; [self refresh:nil]; }
-- (NSString *)storedSecret {
-    NSDictionary *query=@{(__bridge id)kSecClass:(__bridge id)kSecClassGenericPassword, (__bridge id)kSecAttrService:@"com.sorry-every.codex-quota-monitor", (__bridge id)kSecAttrAccount:@"relay", (__bridge id)kSecUseAuthenticationUI:(__bridge id)kSecUseAuthenticationUIFail, (__bridge id)kSecReturnData:@YES};
-    CFTypeRef result=NULL; if (SecItemCopyMatching((__bridge CFDictionaryRef)query,&result)!=errSecSuccess) return @"";
-    NSData *data=CFBridgingRelease(result); return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"";
+- (NSString *)supportDirectory {
+    NSString *base=NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory,NSUserDomainMask,YES).firstObject;
+    return [base stringByAppendingPathComponent:@"CodexQuotaMonitor"];
 }
-- (void)saveSecret:(NSString *)secret {
-    NSDictionary *query=@{(__bridge id)kSecClass:(__bridge id)kSecClassGenericPassword, (__bridge id)kSecAttrService:@"com.sorry-every.codex-quota-monitor", (__bridge id)kSecAttrAccount:@"relay"};
-    NSData *data=[secret dataUsingEncoding:NSUTF8StringEncoding];
-    OSStatus status=SecItemUpdate((__bridge CFDictionaryRef)query, (__bridge CFDictionaryRef)@{(__bridge id)kSecValueData:data});
-    if (status==errSecItemNotFound && secret.length) { NSMutableDictionary *item=[query mutableCopy]; item[(__bridge id)kSecValueData]=data; SecItemAdd((__bridge CFDictionaryRef)item,NULL); }
+- (NSDictionary *)readSettings:(NSString *)name {
+    NSData *data=[NSData dataWithContentsOfFile:[[self supportDirectory] stringByAppendingPathComponent:name]];
+    id object=data ? [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL] : nil;
+    return [object isKindOfClass:NSDictionary.class] ? object : @{};
+}
+- (BOOL)writeSettings:(NSDictionary *)values file:(NSString *)name error:(NSError **)error {
+    NSString *directory=[self supportDirectory];
+    NSFileManager *fm=NSFileManager.defaultManager;
+    NSDictionary *privateDir=@{NSFilePosixPermissions:@0700};
+    if (![fm createDirectoryAtPath:directory withIntermediateDirectories:YES attributes:privateDir error:error] ||
+        ![fm setAttributes:privateDir ofItemAtPath:directory error:error]) return NO;
+    NSData *data=[NSJSONSerialization dataWithJSONObject:values options:0 error:error];
+    NSString *path=[directory stringByAppendingPathComponent:name];
+    // main sets umask(077) before Cocoa starts, including for atomic replacement files.
+    return data && [data writeToFile:path options:NSDataWritingAtomic error:error] &&
+           [fm setAttributes:@{NSFilePosixPermissions:@0600} ofItemAtPath:path error:error];
+}
+- (NSString *)storedSecret {
+    return [self readSettings:@"relay-settings.json"][@"secret"] ?: @"";
 }
 - (void)showSettings:(id)sender {
     if (self.settings) { [NSApp activateIgnoringOtherApps:YES]; [self.settings makeKeyAndOrderFront:nil]; return; }
@@ -103,69 +123,76 @@
     self.endpoint=[self textField:NSMakeRect(180,166,275,26) placeholder:@"自定义模式使用"]; self.endpoint.stringValue=[defaults stringForKey:@"endpoint"] ?: @""; [view addSubview:self.endpoint];
     self.path=[self textField:NSMakeRect(180,126,275,26) placeholder:@"balance"]; self.path.stringValue=[defaults stringForKey:@"path"] ?: @""; [view addSubview:self.path];
     self.unit=[self textField:NSMakeRect(180,86,275,26) placeholder:@"USD"]; self.unit.stringValue=[defaults stringForKey:@"unit"] ?: @""; [view addSubview:self.unit];
+    [view addSubview:[self label:@"手填密钥明文保存在本机，仅当前用户可读写。" frame:NSMakeRect(22,30,290,26) size:11]];
     [view addSubview:[self button:@"保存并刷新" action:@selector(saveSettings:) frame:NSMakeRect(315,28,140,32)]];
     [NSApp activateIgnoringOtherApps:YES]; [self.settings makeKeyAndOrderFront:nil];
 }
 - (void)saveSettings:(id)sender {
+    NSError *error=nil;
+    if (![self.secret.stringValue isEqualToString:[self storedSecret]] &&
+        ![self writeSettings:@{@"secret":self.secret.stringValue} file:@"relay-settings.json" error:&error]) {
+        [[NSAlert alertWithError:error] runModal]; return;
+    }
     NSUserDefaults *d=NSUserDefaults.standardUserDefaults; [d setBool:self.enabled.state==NSControlStateValueOn forKey:@"enabled"]; [d setInteger:self.mode.indexOfSelectedItem forKey:@"mode"];
-    [d setObject:self.base.stringValue forKey:@"base"]; [d setObject:self.userID.stringValue forKey:@"userID"]; [d setObject:self.endpoint.stringValue forKey:@"endpoint"]; [d setObject:self.path.stringValue forKey:@"path"]; [d setObject:self.unit.stringValue forKey:@"unit"]; [self saveSecret:self.secret.stringValue]; [self.settings close]; [self refresh:nil];
+    [d setObject:self.base.stringValue forKey:@"base"]; [d setObject:self.userID.stringValue forKey:@"userID"]; [d setObject:self.endpoint.stringValue forKey:@"endpoint"]; [d setObject:self.path.stringValue forKey:@"path"]; [d setObject:self.unit.stringValue forKey:@"unit"]; [self.settings close]; [self refresh:nil];
 }
-- (NSString *)feishuWebhook {
-    NSDictionary *query=@{(__bridge id)kSecClass:(__bridge id)kSecClassGenericPassword, (__bridge id)kSecAttrService:@"com.sorry-every.codex-quota-monitor.feishu", (__bridge id)kSecAttrAccount:@"webhook", (__bridge id)kSecUseAuthenticationUI:(__bridge id)kSecUseAuthenticationUIFail, (__bridge id)kSecReturnData:@YES};
-    CFTypeRef result=NULL; if (SecItemCopyMatching((__bridge CFDictionaryRef)query,&result)!=errSecSuccess) return @"";
-    NSData *data=CFBridgingRelease(result); return [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"";
-}
-- (void)saveFeishuWebhook:(NSString *)webhook {
-    NSDictionary *query=@{(__bridge id)kSecClass:(__bridge id)kSecClassGenericPassword, (__bridge id)kSecAttrService:@"com.sorry-every.codex-quota-monitor.feishu", (__bridge id)kSecAttrAccount:@"webhook"};
-    NSData *data=[webhook dataUsingEncoding:NSUTF8StringEncoding];
-    OSStatus status=SecItemUpdate((__bridge CFDictionaryRef)query, (__bridge CFDictionaryRef)@{(__bridge id)kSecValueData:data});
-    if (status==errSecItemNotFound && webhook.length) { NSMutableDictionary *item=[query mutableCopy]; item[(__bridge id)kSecValueData]=data; SecItemAdd((__bridge CFDictionaryRef)item,NULL); }
+- (void)updateFeishuStatus {
+    NSDictionary *last=[self readSettings:@"notify-status.json"];
+    NSString *info=last[@"message"];
+    self.feishuStatus.stringValue=info.length ? [NSString stringWithFormat:@"上次自动通知  %@  %@", last[@"time"] ?: @"",info] :
+        @"通知格式为【设备名】换行【最后回复】。旧版升级请重新粘贴机器人地址。";
 }
 - (void)showFeishuSettings:(id)sender {
-    if (self.feishuSettings) { [NSApp activateIgnoringOtherApps:YES]; [self.feishuSettings makeKeyAndOrderFront:nil]; return; }
+    if (self.feishuSettings) { [self updateFeishuStatus]; [NSApp activateIgnoringOtherApps:YES]; [self.feishuSettings makeKeyAndOrderFront:nil]; return; }
     self.feishuSettings=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,470,260) styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
     self.feishuSettings.releasedWhenClosed=NO; self.feishuSettings.title=@"飞书任务通知"; [self.feishuSettings center]; NSView *view=self.feishuSettings.contentView;
-    [view addSubview:[self label:@"Codex 任务完成或失败后发送飞书通知" frame:NSMakeRect(22,214,425,24) size:14]];
+    [view addSubview:[self label:@"Codex 任务结束后发送飞书通知" frame:NSMakeRect(22,214,425,24) size:14]];
     [view addSubview:[self label:@"飞书消息设备名" frame:NSMakeRect(22,176,125,24) size:13]];
-    self.deviceName=[[NSTextField alloc] initWithFrame:NSMakeRect(150,174,295,28)]; self.deviceName.placeholderString=@"例如：工作 MacBook"; self.deviceName.stringValue=[[NSUserDefaults standardUserDefaults] stringForKey:@"feishuDeviceName"] ?: @""; self.deviceName.menu=[self textEditingMenu]; [view addSubview:self.deviceName];
+    NSDictionary *settings=[self readSettings:@"feishu-settings.json"];
+    self.deviceName=[[NSTextField alloc] initWithFrame:NSMakeRect(150,174,295,28)]; self.deviceName.placeholderString=@"例如：工作 MacBook"; self.deviceName.stringValue=settings[@"device_name"] ?: [[NSUserDefaults standardUserDefaults] stringForKey:@"feishuDeviceName"] ?: @""; self.deviceName.menu=[self textEditingMenu]; [view addSubview:self.deviceName];
     [view addSubview:[self label:@"机器人 Webhook" frame:NSMakeRect(22,136,125,24) size:13]];
-    self.webhook=[[NSSecureTextField alloc] initWithFrame:NSMakeRect(150,134,295,28)]; self.webhook.placeholderString=@"https://open.feishu.cn/open-apis/bot/v2/hook/…"; self.webhook.stringValue=[self feishuWebhook]; self.webhook.menu=[self textEditingMenu]; [view addSubview:self.webhook];
-    self.feishuStatus=[self label:@"通知正文格式为【设备名】+【最后回复内容】。Webhook 由 macOS 钥匙串保存。" frame:NSMakeRect(22,84,425,32) size:11]; self.feishuStatus.lineBreakMode=NSLineBreakByWordWrapping; self.feishuStatus.maximumNumberOfLines=2; [view addSubview:self.feishuStatus];
+    self.webhook=[[NSSecureTextField alloc] initWithFrame:NSMakeRect(150,134,295,28)]; self.webhook.placeholderString=@"https://open.feishu.cn/open-apis/bot/v2/hook/…"; self.webhook.stringValue=settings[@"webhook"] ?: @""; self.webhook.menu=[self textEditingMenu]; [view addSubview:self.webhook];
+    [view addSubview:[self label:@"Webhook 明文保存在本机，仅当前用户可读写。无需钥匙串密码。" frame:NSMakeRect(22,105,430,20) size:12]];
+    self.feishuStatus=[self label:@"" frame:NSMakeRect(22,66,425,36) size:12]; self.feishuStatus.lineBreakMode=NSLineBreakByWordWrapping; self.feishuStatus.maximumNumberOfLines=2; [view addSubview:self.feishuStatus]; [self updateFeishuStatus];
     [view addSubview:[self button:@"保存并启用" action:@selector(saveFeishuSettings:) frame:NSMakeRect(180,28,120,32)]];
     [view addSubview:[self button:@"发送测试" action:@selector(testFeishu:) frame:NSMakeRect(315,28,130,32)]];
     [NSApp activateIgnoringOtherApps:YES]; [self.feishuSettings makeKeyAndOrderFront:nil];
 }
 - (NSString *)hookScriptPath { return [NSBundle.mainBundle pathForResource:@"codex_quota_monitor" ofType:@"py"]; }
-- (BOOL)runHookCommand:(NSArray *)arguments testMode:(BOOL)test error:(NSString **)errorText {
-    NSTask *task=[NSTask new]; task.executableURL=[NSURL fileURLWithPath:@"/usr/bin/python3"]; task.arguments=[@[[self hookScriptPath]] arrayByAddingObjectsFromArray:arguments];
-    NSMutableDictionary *environment=[NSProcessInfo.processInfo.environment mutableCopy];
-    if (test) { NSDictionary *event=@{@"type":@"agent-turn-complete",@"turn-id":@"codex-quota-monitor-test",@"input-messages":@[@"Codex Quota Monitor 通知链路测试"],@"last-assistant-message":@"飞书任务通知测试成功。"}; NSData *eventData=[NSJSONSerialization dataWithJSONObject:event options:NSJSONWritingFragmentsAllowed error:nil]; environment[@"CODEX_QUOTA_TEST_MODE"]=@"1"; environment[@"CODEX_QUOTA_TEST_EVENT"]=[[NSString alloc] initWithData:eventData encoding:NSUTF8StringEncoding]; environment[@"CODEX_QUOTA_TEST_WEBHOOK"]=[self.webhook.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]; environment[@"CODEX_QUOTA_DEVICE_NAME"]=[self.deviceName.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet]; }
-    task.environment=environment; NSPipe *output=[NSPipe pipe]; task.standardOutput=output; task.standardError=output; NSError *launchError=nil;
-    if (![task launchAndReturnError:&launchError]) { if (errorText) *errorText=launchError.localizedDescription; return NO; }
-    NSData *data=[[output fileHandleForReading] readDataToEndOfFile]; [task waitUntilExit];
-    if (task.terminationStatus!=0) { if (errorText) *errorText=[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] ?: @"通知脚本运行失败"; return NO; }
-    return YES;
-}
-- (void)saveFeishuSettings:(id)sender {
-    NSString *webhook=[self.webhook.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    if (![webhook hasPrefix:@"https://"] || ![webhook containsString:@"/open-apis/bot/"]) { self.feishuStatus.stringValue=@"请填写有效的飞书自定义机器人 HTTPS Webhook。"; return; }
-    NSString *device=[self.deviceName.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    [[NSUserDefaults standardUserDefaults] setObject:device forKey:@"feishuDeviceName"];
-    NSArray *supportPaths=NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory,NSUserDomainMask,YES); NSString *support=[[supportPaths firstObject] stringByAppendingPathComponent:@"CodexQuotaMonitor"];
-    [[NSFileManager defaultManager] createDirectoryAtPath:support withIntermediateDirectories:YES attributes:@{NSFilePosixPermissions:@0700} error:nil];
-    NSData *settingsData=[NSJSONSerialization dataWithJSONObject:@{@"device_name":device} options:NSJSONWritingPrettyPrinted error:nil];
-    [settingsData writeToFile:[support stringByAppendingPathComponent:@"feishu-settings.json"] options:NSDataWritingAtomic error:nil];
-    [self saveFeishuWebhook:webhook]; NSString *error=nil;
-    if (![self runHookCommand:@[@"--install-hook"] testMode:NO error:&error]) { self.feishuStatus.stringValue=[@"启用失败：" stringByAppendingString:error ?: @"未知错误"]; return; }
-    self.feishuStatus.stringValue=@"已启用。Codex 任务完成或失败时会发送通知。配置备份已保存在 config.toml.bak-*。";
-    NSAlert *alert=[NSAlert new]; alert.messageText=@"飞书通知已启用"; alert.informativeText=@"Codex notify 已更新。新任务完成或失败后会发送到配置的飞书机器人。"; [alert addButtonWithTitle:@"好"]; [alert runModal];
-}
-- (void)testFeishu:(id)sender {
-    NSString *webhook=[self.webhook.stringValue stringByTrimmingCharactersInSet:NSCharacterSet.whitespaceAndNewlineCharacterSet];
-    if (![webhook hasPrefix:@"https://"] || ![webhook containsString:@"/open-apis/bot/"]) { self.feishuStatus.stringValue=@"请先填写有效的飞书机器人 Webhook。"; return; }
-    [self saveFeishuWebhook:webhook]; NSString *error=nil;
-    if (![self runHookCommand:@[@"--hook"] testMode:YES error:&error]) { self.feishuStatus.stringValue=[@"测试失败：" stringByAppendingString:error ?: @"未知错误"]; return; }
-    self.feishuStatus.stringValue=@"测试消息已发送，请检查飞书群。";
+- (void)saveFeishuSettings:(NSButton *)sender { [self runNotification:sender test:NO]; }
+- (void)testFeishu:(NSButton *)sender { [self runNotification:sender test:YES]; }
+- (void)runNotification:(NSButton *)sender test:(BOOL)test {
+    NSCharacterSet *spaces=NSCharacterSet.whitespaceAndNewlineCharacterSet;
+    NSString *webhook=[self.webhook.stringValue stringByTrimmingCharactersInSet:spaces];
+    NSString *device=[self.deviceName.stringValue stringByTrimmingCharactersInSet:spaces];
+    NSData *settings=[NSJSONSerialization dataWithJSONObject:@{@"device_name":device,@"webhook":webhook} options:0 error:NULL];
+    if (!settings || settings.length>4096 || !webhook.length) {
+        self.feishuStatus.stringValue=@"请填写有效的飞书机器人 Webhook 和设备名。"; return;
+    }
+    sender.enabled=NO;
+    self.feishuStatus.stringValue=test ? @"正在发送测试消息…" : @"正在保存…";
+    NSTask *task=[NSTask new]; task.executableURL=[NSURL fileURLWithPath:@"/usr/bin/python3"];
+    task.arguments=@[[self hookScriptPath], test ? @"--test-settings" : @"--save-settings"];
+    NSPipe *input=[NSPipe pipe], *output=[NSPipe pipe];
+    task.standardInput=input; task.standardOutput=output; task.standardError=output;
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0), ^{
+        NSError *error=nil;
+        NSString *message=nil;
+        if ([task launchAndReturnError:&error]) {
+            [input.fileHandleForWriting writeData:settings error:&error];
+            [input.fileHandleForWriting closeFile];
+            NSData *data=[output.fileHandleForReading readDataToEndOfFile]; [task waitUntilExit];
+            if (task.terminationStatus!=0) {
+                message=[[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+                if (!message.length) message=@"通知脚本运行失败。";
+            }
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            sender.enabled=YES;
+            self.feishuStatus.stringValue=error.localizedDescription ?: message ?:
+                (test ? @"飞书已确认收到测试消息。" : @"已保存并启用自动通知。可点击“发送测试”验证。");
+        });
+    });
 }
 - (void)refresh:(id)sender {
     if (self.busy) return; self.busy=YES; self.status.stringValue=@"正在刷新…";
@@ -194,4 +221,12 @@
     });
 }
 @end
-int main(int argc, const char *argv[]) { @autoreleasepool { if (argc > 1 && strcmp(argv[1], "--read-feishu") == 0) { Monitor *reader=[Monitor new]; NSString *webhook=[reader feishuWebhook]; if (webhook.length) { printf("%s", webhook.UTF8String); return 0; } return 1; } NSApplication *app=NSApplication.sharedApplication; [app setActivationPolicy:NSApplicationActivationPolicyAccessory]; Monitor *delegate=[Monitor new]; app.delegate=delegate; [app run]; } return 0; }
+int main(void) {
+    umask(0077);
+    @autoreleasepool {
+        NSApplication *app=NSApplication.sharedApplication;
+        [app setActivationPolicy:NSApplicationActivationPolicyAccessory];
+        Monitor *delegate=[Monitor new]; app.delegate=delegate; [app run];
+    }
+    return 0;
+}

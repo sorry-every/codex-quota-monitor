@@ -1,4 +1,5 @@
 #!/usr/bin/env python3
+import hashlib, tempfile, urllib.error
 import fcntl, json, os, re, subprocess, sys, time, urllib.request, urllib.parse
 
 CODEX = os.environ.get('CODEX_QUOTA_CODEX_PATH', '/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex')
@@ -138,174 +139,235 @@ def notification_paths():
     support = os.path.join(os.path.expanduser('~/Library/Application Support'), 'CodexQuotaMonitor')
     return support, os.path.join(support, 'feishu-settings.json'), os.path.join(support, 'codex-feishu-hook.py')
 
-def device_name():
-    configured = os.environ.get('CODEX_QUOTA_DEVICE_NAME', '').strip()
-    if configured:
-        return configured
-    _, settings_path, _ = notification_paths()
+def read_json(path, default):
     try:
-        with open(settings_path, encoding='utf-8') as settings_file:
-            return str(json.load(settings_file).get('device_name', '')).strip()
-    except (OSError, ValueError, AttributeError):
-        return ''
+        with open(path, encoding='utf-8') as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
 
-def read_webhook():
-    executable = os.path.expanduser('~/Applications/CodexQuotaMonitor.app/Contents/MacOS/CodexQuotaMonitor')
+
+def atomic_write(path, data, mode=0o600):
+    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path))
     try:
-        result = subprocess.run([executable, '--read-feishu'], capture_output=True, text=True, timeout=3)
-        return result.stdout.strip() if result.returncode == 0 else ''
-    except (OSError, subprocess.TimeoutExpired):
-        return ''
+        with os.fdopen(fd, 'wb') as f:
+            os.fchmod(fd, mode)
+            f.write(data)
+        os.replace(tmp, path)
+    finally:
+        if os.path.exists(tmp):
+            os.unlink(tmp)
+
+
+def write_json(path, data):
+    atomic_write(path, json.dumps(data, ensure_ascii=False).encode('utf-8'))
+
+
+def update_hook(existing_only=True):
+    support, _, hook = notification_paths()
+    if existing_only and not os.path.isfile(hook):
+        return
+    os.makedirs(support, mode=0o700, exist_ok=True)
+    os.chmod(support, 0o700)
+    if os.path.realpath(__file__) != hook:
+        with open(__file__, 'rb') as source:
+            script = source.read()
+        if os.path.isfile(hook):
+            with open(hook, 'rb') as current:
+                if current.read() == script:
+                    return
+        atomic_write(hook, script, 0o700)
+
+
+def is_helper(command):
+    return (len(command) >= 2 and command[1] == 'turn-ended' and
+            os.path.basename(command[0]) == 'SkyComputerUseClient')
+
+
+def parse_command(raw):
+    try:
+        cmd = json.loads(raw)
+    except ValueError:
+        try:
+            import ast
+            cmd = ast.literal_eval(raw)
+        except (ValueError, SyntaxError):
+            cmd = None
+    if not isinstance(cmd, list) or not all(isinstance(x, str) for x in cmd):
+        raise NotificationError('无法识别现有 notify 配置，已保留原配置。')
+    return cmd
 
 
 def install_notify_hook():
-    support, _, hook_path = notification_paths()
-    os.makedirs(support, mode=0o700, exist_ok=True)
-    source = os.path.realpath(__file__)
-    if source != hook_path:
-        with open(source, 'rb') as source_file, open(hook_path, 'wb') as hook_file:
-            hook_file.write(source_file.read())
-        os.chmod(hook_path, 0o700)
-    codex_home = os.environ.get('CODEX_HOME') or os.path.expanduser('~/.codex')
-    config_path = os.path.join(codex_home, 'config.toml')
-    if not os.path.isfile(config_path):
-        raise RuntimeError('找不到 Codex 配置文件 ~/.codex/config.toml')
-    with open(config_path, encoding='utf-8') as config_file:
-        content = config_file.read()
-    backup = config_path + '.bak-' + time.strftime('%Y%m%d%H%M%S')
-    with open(backup, 'w', encoding='utf-8') as backup_file:
-        backup_file.write(content)
-    existing_notify = None
-    kept = []
-    lines = content.replace('\r\n', '\n').replace('\r', '\n').split('\n')
-    skipping = False; current_top_level = True; notify_lines = []
-    for line in lines:
-        if not skipping and line.lstrip().startswith('['):
-            current_top_level = False
-        if current_top_level and not skipping and re.match(r'^\s*notify\s*=', line, re.I):
-            value = line.split('=', 1)[1].strip()
-            notify_lines = [value]
-            skipping = '[' in value and ']' not in value
-            continue
-        if skipping:
-            notify_lines.append(line.strip())
-            if ']' in line:
-                skipping = False
-            continue
-        kept.append(line)
-    if notify_lines:
-        try:
-            existing_notify = json.loads(' '.join(notify_lines))
-            if not isinstance(existing_notify, list) or not all(isinstance(x, str) for x in existing_notify):
-                existing_notify = None
-        except (ValueError, TypeError):
-            existing_notify = None
+    support, _, hook = notification_paths()
+    home = os.environ.get('CODEX_HOME') or os.path.expanduser('~/.codex')
+    path = os.path.join(home, 'config.toml')
+    if not os.path.isfile(path):
+        raise NotificationError('未找到 Codex 配置文件 config.toml。')
+    with open(path, encoding='utf-8') as f:
+        content = f.read()
+    wrapper = ['/usr/bin/python3', hook, '--dispatch']
     chain_path = os.path.join(support, 'notify-chain.json')
-    wrapper_command = ['/usr/bin/python3', hook_path, '--dispatch']
-    chain = []
-    if existing_notify == wrapper_command:
-        try:
-            with open(chain_path, encoding='utf-8') as chain_file:
-                chain = json.load(chain_file)
-        except (OSError, ValueError):
-            chain = []
-    elif existing_notify:
-        chain = [existing_notify]
-    with open(chain_path, 'w', encoding='utf-8') as chain_file:
-        json.dump(chain, chain_file, ensure_ascii=False)
-    os.chmod(chain_path, 0o600)
-    command = json.dumps(wrapper_command, ensure_ascii=False)
-    updated = 'notify = ' + command + '\n' + '\n'.join(kept).lstrip()
-    temporary = config_path + '.codex-quota.tmp'
-    with open(temporary, 'w', encoding='utf-8') as config_file:
-        config_file.write(updated.rstrip() + '\n')
-    os.replace(temporary, config_path)
-    return backup
+    lines = content.splitlines(keepends=True)
+    current = []
+    for i, line in enumerate(lines):
+        if line.lstrip().startswith('['):
+            break
+        if re.match(r"""^\s*(?:notify|"notify"|'notify')\s*=""", line):
+            raw = line.split('=', 1)[1].strip()
+            for j in range(i, len(lines)):
+                if j > i:
+                    raw += '\n' + lines[j]
+                if re.search(r'\]\s*(?:#.*)?$', raw):
+                    break
+            current = parse_command(raw)
+            del lines[i:j+1]
+            break
 
-def send_feishu(event, webhook, timeout=10):
-    if not webhook:
-        raise RuntimeError('请先在通知设置中保存飞书机器人 Webhook')
-    if not isinstance(event, dict):
-        raise RuntimeError('Codex 通知事件格式无效')
-    event_type = event.get('type')
-    if event_type and event_type != 'agent-turn-complete':
-        return False
+    # Keep Codex's helper on the outside so it receives its normal turn metadata.
+    # Migrate the older inverse chain without re-registering this script as a child.
+    prior = read_json(chain_path, []) if current == wrapper else [current]
+    helper, chain = [], []
+    for cmd in prior:
+        while is_helper(cmd):
+            helper = cmd[:2]
+            if len(cmd) == 2:
+                cmd = []
+            elif len(cmd) == 4 and cmd[2] == '--previous-notify':
+                cmd = parse_command(cmd[3])
+            else:
+                raise NotificationError('无法识别系统通知命令，已保留原配置。')
+        if cmd == wrapper and current != wrapper:
+            chain.extend(c for c in read_json(chain_path, []) if not is_helper(c) and c != wrapper)
+        elif cmd and cmd != wrapper:
+            chain.append(cmd)
+    command = helper + ['--previous-notify', json.dumps(wrapper)] if helper else wrapper
+    updated = 'notify = ' + json.dumps(command, ensure_ascii=False) + '\n' + ''.join(lines)
+    update_hook(False)
+    if updated != content:
+        atomic_write(path + '.bak-' + time.strftime('%Y%m%d%H%M%S') + '-' + str(time.time_ns()), content.encode())
+    write_json(chain_path, chain)
+    if updated != content:
+        atomic_write(path, updated.encode())
+
+
+class NotificationError(RuntimeError):
+    """A message suitable for display without leaking URLs or event contents."""
+
+
+def validate_webhook(url):
+    if not isinstance(url, str) or not re.fullmatch(
+            r'https://open\.(?:feishu\.cn|larksuite\.com)/open-apis/bot/(?:v2/)?hook/[a-zA-Z0-9_-]+', url):
+        raise NotificationError('请从飞书群机器人设置复制完整的 HTTPS Webhook 地址。')
+
+
+def send_feishu(event, settings, timeout=10):
+    webhook = settings.get('webhook')
+    validate_webhook(webhook)
     last = str(event.get('last-assistant-message') or 'Codex 本次任务已完成。')
-    if len(last) > 6000:
-        last = last[:6000] + '\n…内容已截断'
-    device = device_name() or os.environ.get('HOSTNAME') or os.uname().nodename
+    device = settings.get('device_name') or os.uname().nodename
+    if len(last.encode()) > 18000:
+        last = last.encode()[:18000].decode(errors='ignore') + '\n…内容已截断'
     text = '【' + device + '】\n【' + last + '】'
-    payload = json.dumps({'msg_type': 'text', 'content': {'text': text}}, ensure_ascii=False).encode('utf-8')
-    request = urllib.request.Request(webhook.strip(), data=payload, headers={'Content-Type': 'application/json; charset=utf-8'}, method='POST')
+    payload = json.dumps({'msg_type': 'text', 'content': {'text': text}}, ensure_ascii=False).encode()
+    request = urllib.request.Request(webhook, data=payload, headers={'Content-Type': 'application/json; charset=utf-8'})
     with urllib.request.urlopen(request, timeout=timeout) as response:
         body = response.read(1048577)
-        if len(body) > 1048576:
-            raise RuntimeError('飞书响应过大')
-    result = json.loads(body) if body else {}
-    if result.get('code') is not None and int(result['code']) != 0:
-        raise RuntimeError('飞书返回错误：' + str(result.get('msg') or result['code']))
-    return True
+    result = json.loads(body)
+    code = result.get('code', result.get('StatusCode')) if isinstance(result, dict) else None
+    if str(code) != '0':
+        if str(code).isdigit():
+            raise NotificationError('飞书拒绝了消息，错误码 ' + str(code)[:10] + '。请检查机器人安全设置。')
+        raise NotificationError('飞书未返回成功确认。')
 
-def notification_main(args):
-    if args and args[0] == '--install-hook':
-        print(install_notify_hook())
+
+def safe_error(exc):
+    if isinstance(exc, NotificationError):
+        return str(exc)
+    if isinstance(exc, urllib.error.HTTPError):
+        return '飞书请求失败，HTTP ' + str(exc.code)
+    if isinstance(exc, (TimeoutError, urllib.error.URLError)):
+        return '无法连接飞书，请检查网络。'
+    if isinstance(exc, OSError):
+        return '无法读写通知配置，请检查本机文件权限。'
+    return '通知数据或飞书响应无效。'
+
+
+def dispatch(raw, forward):
+    if os.environ.get('CODEX_QUOTA_DISPATCHING') == '1':
         return 0
-    if args and args[0] == '--dispatch':
-        args = args[1:]
-        raw_event = args[-1] if args else ''
-        support, _, _ = notification_paths()
-        os.makedirs(support, mode=0o700, exist_ok=True)
-        dispatch_lock = open(os.path.join(support, 'notify-dispatch.lock'), 'a')
-        try:
-            fcntl.flock(dispatch_lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            dispatch_lock.close()
-            return 0
-        try:
-            with open(os.path.join(support, 'notify-chain.json'), encoding='utf-8') as chain_file:
-                chain = json.load(chain_file)
-        except (OSError, ValueError):
-            chain = []
-        for command in chain:
-            command = list(command)
-            if '--previous-notify' in command:
-                index = command.index('--previous-notify')
-                del command[index:index + 2]
-            if any('codex-feishu-hook.py' in part for part in command):
-                continue
-            try:
-                subprocess.run(command + args, stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=20, check=False)
-            except Exception:
-                pass
-        if raw_event:
-            os.environ['CODEX_QUOTA_TEST_EVENT'] = raw_event
-        webhook = read_webhook()
-        if raw_event:
-            try: send_feishu(json.loads(raw_event), webhook)
-            except Exception: pass
-        return 0
-    raw = os.environ.get('CODEX_QUOTA_TEST_EVENT')
-    if not raw and args:
-        raw = ' '.join(args)
-    if not raw:
-        raw = sys.stdin.read()
-    if not raw.strip():
-        return 0
+    support, path, hook = notification_paths()
+    os.makedirs(support, mode=0o700, exist_ok=True)
+    status = os.path.join(support, 'notify-status.json')
+    recent_path = os.path.join(support, 'notify-recent.json')
     try:
         event = json.loads(raw)
-        webhook = os.environ.get('CODEX_QUOTA_TEST_WEBHOOK', '') if os.environ.get('CODEX_QUOTA_TEST_MODE') == '1' else read_webhook()
-        send_feishu(event, webhook)
-        return 0
+        if event.get('type') != 'agent-turn-complete':
+            return 0
+        # Serialize distinct turns. Keep only opaque identifiers, never the chat or URL.
+        identity = [event.get('thread-id'), event.get('turn-id')]
+        key = hashlib.sha256(json.dumps(identity).encode()).hexdigest() if identity[1] else None
+        with open(os.path.join(support, 'notify-dispatch.lock'), 'a') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            recent = read_json(recent_path, [])
+            if key and key in recent:
+                return 0
+            if forward:
+                for cmd in read_json(os.path.join(support, 'notify-chain.json'), []):
+                    if not cmd or any(hook in arg or 'codex-feishu-hook.py' in arg for arg in cmd):
+                        continue
+                    if is_helper(cmd) and '--previous-notify' in cmd:
+                        continue
+                    try:
+                        subprocess.run(cmd + [raw], env=dict(os.environ, CODEX_QUOTA_DISPATCHING='1'),
+                                       stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.DEVNULL, timeout=5, check=False)
+                    except (OSError, subprocess.TimeoutExpired):
+                        pass
+            send_feishu(event, read_json(path, {}))
+            if key:
+                write_json(recent_path, recent[-127:] + [key])
+            message = '飞书已确认收到消息。'
+            code = 0
     except Exception as exc:
-        if os.environ.get('CODEX_QUOTA_TEST_MODE') == '1':
-            print(str(exc), file=sys.stderr)
-            return 1
-        return 0
+        message = safe_error(exc)
+        code = 1
+    write_json(status, {'time': time.strftime('%m-%d %H:%M:%S'), 'message': message})
+    return code
 
-if __name__=='__main__':
-    if len(sys.argv) > 1 and sys.argv[1] in ('--install-hook', '--hook', '--dispatch'):
-        sys.exit(notification_main(sys.argv[1:]))
-    if os.environ.get('CODEX_QUOTA_TEST_EVENT') or (len(sys.argv) > 1 and sys.argv[1].startswith('{')):
-        sys.exit(notification_main(sys.argv[1:]))
-    try: print(json.dumps(main(),ensure_ascii=False))
-    except Exception as e: print(json.dumps({'error':str(e)},ensure_ascii=False))
+
+def notification_main(args):
+    mode = args[0]
+    if mode == '--update-hook':
+        update_hook()
+    elif mode == '--install-hook':
+        install_notify_hook()
+    elif mode in ('--save-settings', '--test-settings'):
+        settings = json.load(sys.stdin)
+        validate_webhook(settings.get('webhook'))
+        if mode == '--test-settings':
+            send_feishu({'last-assistant-message': '飞书任务通知测试成功。'}, settings)
+        else:
+            install_notify_hook()
+            write_json(notification_paths()[1], settings)
+    elif mode == '--hook' and os.environ.get('CODEX_QUOTA_TEST_MODE') == '1':
+        send_feishu(json.loads(os.environ['CODEX_QUOTA_TEST_EVENT']),
+                    {'webhook': os.environ.get('CODEX_QUOTA_TEST_WEBHOOK'),
+                     'device_name': os.environ.get('CODEX_QUOTA_DEVICE_NAME')})
+    else:
+        raw = args[-1] if len(args) > 1 or mode.startswith('{') else sys.stdin.read()
+        return dispatch(raw, mode == '--dispatch')
+    return 0
+
+
+if __name__ == '__main__':
+    if len(sys.argv) > 1:
+        try:
+            sys.exit(notification_main(sys.argv[1:]))
+        except Exception as exc:
+            print(safe_error(exc), file=sys.stderr)
+            sys.exit(1)
+    try:
+        print(json.dumps(main(), ensure_ascii=False))
+    except Exception as e:
+        print(json.dumps({'error': str(e)}, ensure_ascii=False))
