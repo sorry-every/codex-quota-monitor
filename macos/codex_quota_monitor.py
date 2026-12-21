@@ -265,10 +265,9 @@ def send_feishu(event, settings, timeout=10):
     webhook = settings.get('webhook')
     validate_webhook(webhook)
     last = str(event.get('last-assistant-message') or 'Codex 本次任务已完成。')
-    device = settings.get('device_name') or os.uname().nodename
     if len(last.encode()) > 18000:
         last = last.encode()[:18000].decode(errors='ignore') + '\n…内容已截断'
-    text = '【' + device + '】\n【' + last + '】'
+    text = '【' + last + '】'
     payload = json.dumps({'msg_type': 'text', 'content': {'text': text}}, ensure_ascii=False).encode()
     request = urllib.request.Request(webhook, data=payload, headers={'Content-Type': 'application/json; charset=utf-8'})
     with urllib.request.urlopen(request, timeout=timeout) as response:
@@ -349,11 +348,10 @@ def notification_main(args):
             send_feishu({'last-assistant-message': '飞书任务通知测试成功。'}, settings)
         else:
             install_notify_hook()
-            write_json(notification_paths()[1], settings)
+            write_json(notification_paths()[1], {'webhook': settings['webhook']})
     elif mode == '--hook' and os.environ.get('CODEX_QUOTA_TEST_MODE') == '1':
         send_feishu(json.loads(os.environ['CODEX_QUOTA_TEST_EVENT']),
-                    {'webhook': os.environ.get('CODEX_QUOTA_TEST_WEBHOOK'),
-                     'device_name': os.environ.get('CODEX_QUOTA_DEVICE_NAME')})
+                    {'webhook': os.environ.get('CODEX_QUOTA_TEST_WEBHOOK')})
     else:
         raw = args[-1] if len(args) > 1 or mode.startswith('{') else sys.stdin.read()
         return dispatch(raw, mode == '--dispatch')

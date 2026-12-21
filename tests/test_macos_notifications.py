@@ -27,7 +27,7 @@ class Notifications(unittest.TestCase):
         self.chain = self.support / 'notify-chain.json'
         self.wrapper = ['/usr/bin/python3', str(self.hook), '--dispatch']
         self.helper = ['/test/SkyComputerUseClient', 'turn-ended']
-        self.data = {'device_name': '测试机', 'webhook': 'https://open.feishu.cn/open-apis/bot/v2/hook/test'}
+        self.data = {'webhook': 'https://open.feishu.cn/open-apis/bot/v2/hook/test'}
         self.event = {'type': 'agent-turn-complete', 'thread-id': 'a', 'turn-id': '1',
                       'input-messages': ['private'], 'last-assistant-message': '测试结果ABC'}
         self.save()
@@ -74,11 +74,29 @@ class Notifications(unittest.TestCase):
     def test_payload_and_redaction(self, post):
         post.return_value.__enter__.return_value.read.return_value = b'{"code":0}'
         self.assertEqual(monitor.dispatch(json.dumps(self.event), True), 0)
-        self.assertEqual(json.loads(post.call_args.args[0].data)['content']['text'], '【测试机】\n【测试结果ABC】')
+        self.assertEqual(json.loads(post.call_args.args[0].data)['content']['text'], '【测试结果ABC】')
         for name in ('notify-status.json', 'notify-recent.json'):
             content = (self.support / name).read_text()
             for secret in ('private', '测试结果ABC', self.data['webhook']):
                 self.assertNotIn(secret, content)
+
+    @patch('urllib.request.urlopen')
+    def test_legacy_name_ignored_and_removed_on_save(self, post):
+        post.return_value.__enter__.return_value.read.return_value = b'{"code":0}'
+        self.data['device_name'] = '旧设备'
+        monitor.write_json(self.settings, self.data)
+        self.event['last-assistant-message'] = '第一行\n第二行'
+        self.assertEqual(monitor.dispatch(json.dumps(self.event), True), 0)
+        self.assertEqual(json.loads(post.call_args.args[0].data)['content']['text'], '【第一行\n第二行】')
+        self.save()
+        self.assertEqual(json.loads(self.settings.read_text()), {'webhook': self.data['webhook']})
+
+    @patch('urllib.request.urlopen')
+    def test_settings_preview_has_no_hostname(self, post):
+        post.return_value.__enter__.return_value.read.return_value = b'{"code":0}'
+        with patch('sys.stdin', io.StringIO(json.dumps(self.data))):
+            self.assertEqual(monitor.notification_main(['--test-settings']), 0)
+        self.assertEqual(json.loads(post.call_args.args[0].data)['content']['text'], '【飞书任务通知测试成功。】')
 
     @patch('urllib.request.urlopen')
     def test_rejected_then_retried(self, post):

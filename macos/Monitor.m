@@ -6,7 +6,7 @@
 @property NSWindow *window;
 @property NSWindow *settings;
 @property NSWindow *feishuSettings;
-@property NSTextField *account, *value, *detail, *status, *base, *endpoint, *path, *unit, *userID, *feishuStatus, *deviceName;
+@property NSTextField *account, *value, *detail, *status, *base, *endpoint, *path, *unit, *userID, *feishuStatus;
 @property NSSecureTextField *secret;
 @property NSSecureTextField *webhook;
 @property NSPopUpButton *mode, *period;
@@ -140,16 +140,14 @@
     NSDictionary *last=[self readSettings:@"notify-status.json"];
     NSString *info=last[@"message"];
     self.feishuStatus.stringValue=info.length ? [NSString stringWithFormat:@"上次自动通知  %@  %@", last[@"time"] ?: @"",info] :
-        @"通知格式为【设备名】换行【最后回复】。旧版升级请重新粘贴机器人地址。";
+        @"例如【构建成功。】";
 }
 - (void)showFeishuSettings:(id)sender {
     if (self.feishuSettings) { [self updateFeishuStatus]; [NSApp activateIgnoringOtherApps:YES]; [self.feishuSettings makeKeyAndOrderFront:nil]; return; }
-    self.feishuSettings=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,470,260) styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
+    self.feishuSettings=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,470,220) styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
     self.feishuSettings.releasedWhenClosed=NO; self.feishuSettings.title=@"飞书任务通知"; [self.feishuSettings center]; NSView *view=self.feishuSettings.contentView;
-    [view addSubview:[self label:@"Codex 任务结束后发送飞书通知" frame:NSMakeRect(22,214,425,24) size:14]];
-    [view addSubview:[self label:@"飞书消息设备名" frame:NSMakeRect(22,176,125,24) size:13]];
+    [view addSubview:[self label:@"任务结束后，飞书只发送【最后回复】" frame:NSMakeRect(22,174,425,24) size:14]];
     NSDictionary *settings=[self readSettings:@"feishu-settings.json"];
-    self.deviceName=[[NSTextField alloc] initWithFrame:NSMakeRect(150,174,295,28)]; self.deviceName.placeholderString=@"例如：工作 MacBook"; self.deviceName.stringValue=settings[@"device_name"] ?: [[NSUserDefaults standardUserDefaults] stringForKey:@"feishuDeviceName"] ?: @""; self.deviceName.menu=[self textEditingMenu]; [view addSubview:self.deviceName];
     [view addSubview:[self label:@"机器人 Webhook" frame:NSMakeRect(22,136,125,24) size:13]];
     self.webhook=[[NSSecureTextField alloc] initWithFrame:NSMakeRect(150,134,295,28)]; self.webhook.placeholderString=@"https://open.feishu.cn/open-apis/bot/v2/hook/…"; self.webhook.stringValue=settings[@"webhook"] ?: @""; self.webhook.menu=[self textEditingMenu]; [view addSubview:self.webhook];
     [view addSubview:[self label:@"Webhook 明文保存在本机，仅当前用户可读写。无需钥匙串密码。" frame:NSMakeRect(22,105,430,20) size:12]];
@@ -164,10 +162,9 @@
 - (void)runNotification:(NSButton *)sender test:(BOOL)test {
     NSCharacterSet *spaces=NSCharacterSet.whitespaceAndNewlineCharacterSet;
     NSString *webhook=[self.webhook.stringValue stringByTrimmingCharactersInSet:spaces];
-    NSString *device=[self.deviceName.stringValue stringByTrimmingCharactersInSet:spaces];
-    NSData *settings=[NSJSONSerialization dataWithJSONObject:@{@"device_name":device,@"webhook":webhook} options:0 error:NULL];
+    NSData *settings=[NSJSONSerialization dataWithJSONObject:@{@"webhook":webhook} options:0 error:NULL];
     if (!settings || settings.length>4096 || !webhook.length) {
-        self.feishuStatus.stringValue=@"请填写有效的飞书机器人 Webhook 和设备名。"; return;
+        self.feishuStatus.stringValue=@"请填写有效的飞书机器人 Webhook。"; return;
     }
     sender.enabled=NO;
     self.feishuStatus.stringValue=test ? @"正在发送测试消息…" : @"正在保存…";
