@@ -204,7 +204,7 @@
         if ([task launchAndReturnError:&error]) { NSData *data=[[pipe fileHandleForReading] readDataToEndOfFile]; [task waitUntilExit]; result=[NSJSONSerialization JSONObjectWithData:data options:0 error:&error]; }
         dispatch_async(dispatch_get_main_queue(), ^{
             NSString *failure=result[@"error"] ?: error.localizedDescription;
-            if (failure || !result) { self.item.button.title=@"◉ !"; self.value.stringValue=@"--"; self.detail.stringValue=@"查询失败"; self.status.stringValue=failure ?: @"无法读取额度"; self.menuDetail.title=self.status.stringValue; }
+            if (failure || !result) { self.account.stringValue=@"暂时无法获取额度或余额"; self.item.button.title=@"◉ !"; self.value.stringValue=@"--"; self.detail.stringValue=@"查询失败"; self.status.stringValue=failure ?: @"无法读取额度"; self.menuDetail.title=self.status.stringValue; }
             else {
                 self.account.stringValue=[NSString stringWithFormat:@"%@ · %@",result[@"email"] ?: @"", result[@"plan"] ?: @""];
                 if (result[@"balance"]) {

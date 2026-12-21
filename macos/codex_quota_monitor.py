@@ -130,10 +130,28 @@ def official():
         return {'email':account.get('email','当前 Codex 账号'),'plan':account.get('planType','Codex'),'remaining':remaining,'window':window,'reset':reset_text}
     finally: p.terminate()
 
+def use_relay(config, name):
+    if os.environ.get('QUOTA_FORCE_RELAY') == '1':
+        return True
+    if os.environ.get('QUOTA_RELAY_ENABLED', '1') != '1':
+        return False
+
+    # A named provider can use the default ChatGPT endpoint. Its name alone
+    # does not mean it has a balance API.
+    base = (config.get('base_url') or '').strip()
+    if base:
+        return urllib.parse.urlsplit(base).hostname not in ('api.openai.com', 'chatgpt.com')
+    if name.lower() == 'openai':
+        return False
+    manual_base = os.environ.get('QUOTA_BASE_URL', '').strip()
+    custom_url = os.environ.get('QUOTA_MODE') == 'custom' and os.environ.get('QUOTA_ENDPOINT', '').strip()
+    return bool(manual_base or custom_url)
+
+
 def main():
-    config, name = provider(); base = config.get('base_url', '')
-    third_party = name.lower() != 'openai' or bool(base and urllib.parse.urlsplit(base).hostname != 'api.openai.com')
-    return relay(config, name) if (os.environ.get('QUOTA_FORCE_RELAY') == '1' or (os.environ.get('QUOTA_RELAY_ENABLED','1') == '1' and third_party)) else official()
+    config, name = provider()
+    return relay(config, name) if use_relay(config, name) else official()
+
 
 def notification_paths():
     support = os.path.join(os.path.expanduser('~/Library/Application Support'), 'CodexQuotaMonitor')
