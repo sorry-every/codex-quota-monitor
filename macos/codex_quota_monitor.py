@@ -110,6 +110,32 @@ def rpc(proc, ident, method, params):
             if msg.get('error'): raise RuntimeError(msg['error'].get('message','Codex 请求失败'))
             return msg.get('result', {})
 
+def quota_windows(bucket):
+    """Keep each percentage with its own reset, most constrained window first."""
+    windows = []
+    for key in ('primary', 'secondary'):
+        raw = bucket.get(key)
+        if not isinstance(raw, dict) or raw.get('usedPercent') is None:
+            continue
+        minutes = raw.get('windowDurationMins')
+        if minutes == 10080:
+            label = '每周'
+        elif minutes and minutes % 60 == 0:
+            label = f'{minutes // 60} 小时'
+        else:
+            label = f'{minutes} 分钟' if minutes else '当前周期'
+        reset = raw.get('resetsAt')
+        windows.append({
+            'minutes': minutes or 0,
+            'window': label,
+            'remaining': max(0, min(100, 100 - int(raw['usedPercent']))),
+            'reset': time.strftime('%Y-%m-%d %H:%M', time.localtime(reset)) if reset else '未知',
+        })
+    if not windows:
+        raise RuntimeError('Codex 未返回可用额度')
+    return sorted(windows, key=lambda w: w['remaining'])
+
+
 def official():
     if not os.path.isfile(CODEX): raise RuntimeError('找不到 Codex CLI，请先安装并登录 Codex。')
     p=subprocess.Popen([CODEX,'app-server','--stdio'], stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, text=True)
@@ -119,15 +145,14 @@ def official():
         account=rpc(p, 2, 'account/read', {'refreshToken':False}).get('account') or {}
         limits=rpc(p, 3, 'account/rateLimits/read', {})
         bucket=(limits.get('rateLimitsByLimitId') or {}).get('codex') or limits.get('rateLimits') or {}
-        windows=[bucket.get('primary'), bucket.get('secondary')]; windows=[x for x in windows if isinstance(x,dict) and 'usedPercent' in x]
-        if not windows: raise RuntimeError('Codex 未返回可用额度')
-        mode=os.environ.get('QUOTA_WINDOW','auto')
-        if mode in ('fiveHour','weekly'): windows=[w for w in windows if w.get('windowDurationMins') == (300 if mode=='fiveHour' else 10080)]
-        if not windows: raise RuntimeError('所选额度周期暂不可用')
-        w=max(windows,key=lambda x:x.get('usedPercent',0)); remaining=max(0,min(100,100-int(w.get('usedPercent',0))))
-        mins=w.get('windowDurationMins'); window='当前周期' if not mins else ('每周' if mins==10080 else f'{mins//60} 小时' if mins%60==0 else f'{mins} 分钟')
-        reset=w.get('resetsAt'); reset_text=time.strftime('%Y-%m-%d %H:%M',time.localtime(reset)) if reset else '未知'
-        return {'email':account.get('email','当前 Codex 账号'),'plan':account.get('planType','Codex'),'remaining':remaining,'window':window,'reset':reset_text}
+        windows = quota_windows(bucket)
+        # Keep the single-window fields for callers using QUOTA_WINDOW.
+        minutes = {'fiveHour': 300, 'weekly': 10080}.get(os.environ.get('QUOTA_WINDOW'))
+        selected = next((w for w in windows if not minutes or w['minutes'] == minutes), None)
+        if not selected:
+            raise RuntimeError('所选额度周期暂不可用')
+        return {'email': account.get('email') or '当前 Codex 账号', 'plan': account.get('planType') or 'Codex',
+                'windows': windows, **selected}
     finally: p.terminate()
 
 def use_relay(config, name):

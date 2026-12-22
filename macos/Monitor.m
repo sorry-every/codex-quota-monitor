@@ -1,6 +1,11 @@
 #import <Cocoa/Cocoa.h>
 #import <sys/stat.h>
 
+static NSInteger periodIndex(NSDictionary *window) {
+    NSInteger minutes = [window[@"minutes"] integerValue];
+    return minutes == 300 ? 1 : minutes == 10080 ? 2 : 0;
+}
+
 @interface Monitor : NSObject <NSApplicationDelegate, NSWindowDelegate>
 @property NSStatusItem *item;
 @property NSWindow *window;
@@ -12,6 +17,8 @@
 @property NSPopUpButton *mode, *period;
 @property NSButton *enabled;
 @property NSMenuItem *menuDetail;
+@property NSArray<NSMenuItem *> *quotaItems;
+@property NSArray<NSDictionary *> *quotaWindows;
 @property BOOL busy;
 @end
 @implementation Monitor
@@ -60,7 +67,14 @@
     self.item = [[NSStatusBar systemStatusBar] statusItemWithLength:NSVariableStatusItemLength]; self.item.button.title = @"◉ --";
     NSMenu *menu = [NSMenu new];
     NSMenuItem *open = [[NSMenuItem alloc] initWithTitle:@"打开主窗口" action:@selector(show:) keyEquivalent:@""]; open.target = self; [menu addItem:open];
-    self.menuDetail = [[NSMenuItem alloc] initWithTitle:@"正在读取…" action:nil keyEquivalent:@""]; [menu addItem:self.menuDetail]; [menu addItem:[NSMenuItem separatorItem]];
+    self.menuDetail = [[NSMenuItem alloc] initWithTitle:@"正在读取…" action:nil keyEquivalent:@""]; [menu addItem:self.menuDetail];
+    self.quotaItems = @[[NSMenuItem new], [NSMenuItem new]];
+    for (NSMenuItem *row in self.quotaItems) {
+        row.target = self;
+        row.hidden = YES;
+        [menu addItem:row];
+    }
+    [menu addItem:[NSMenuItem separatorItem]];
     NSMenuItem *refresh = [[NSMenuItem alloc] initWithTitle:@"立即刷新" action:@selector(refresh:) keyEquivalent:@"r"]; refresh.target=self; [menu addItem:refresh];
     NSMenuItem *settings = [[NSMenuItem alloc] initWithTitle:@"中转余额设置" action:@selector(showSettings:) keyEquivalent:@""]; settings.target=self; [menu addItem:settings];
     NSMenuItem *quit = [[NSMenuItem alloc] initWithTitle:@"退出" action:@selector(terminate:) keyEquivalent:@"q"]; quit.target=NSApp; [menu addItem:quit]; self.item.menu=menu;
@@ -79,12 +93,59 @@
     [view addSubview:[self button:@"立即刷新" action:@selector(refresh:) frame:NSMakeRect(20,75,82,32)]];
     [view addSubview:[self button:@"中转余额" action:@selector(showSettings:) frame:NSMakeRect(110,75,86,32)]];
     [view addSubview:[self button:@"飞书通知" action:@selector(showFeishuSettings:) frame:NSMakeRect(204,75,82,32)]];
-    self.period=[[NSPopUpButton alloc] initWithFrame:NSMakeRect(294,75,128,32) pullsDown:NO]; [self.period addItemsWithTitles:@[@"自动选择额度",@"5 小时额度",@"每周额度"]]; self.period.target=self; self.period.action=@selector(periodChanged:); [self.period selectItemAtIndex:[[NSUserDefaults standardUserDefaults] integerForKey:@"period"]]; [view addSubview:self.period];
+    self.period=[[NSPopUpButton alloc] initWithFrame:NSMakeRect(294,75,128,32) pullsDown:NO]; [self.period addItemsWithTitles:@[@"自动选择额度",@"5 小时额度",@"每周额度"]]; self.period.autoenablesItems=NO; self.period.target=self; self.period.action=@selector(periodChanged:); [self.period selectItemAtIndex:[[NSUserDefaults standardUserDefaults] integerForKey:@"period"]]; [view addSubview:self.period];
     [view addSubview:[self label:@"每 60 秒自动刷新 · 关闭窗口后继续在菜单栏运行" frame:NSMakeRect(25,25,390,22) size:12]];
 }
 - (BOOL)windowShouldClose:(NSWindow *)sender { [sender orderOut:nil]; return NO; }
 - (void)show:(id)sender { [NSApp activateIgnoringOtherApps:YES]; [self.window makeKeyAndOrderFront:nil]; }
-- (void)periodChanged:(id)sender { [[NSUserDefaults standardUserDefaults] setInteger:self.period.indexOfSelectedItem forKey:@"period"]; [self refresh:nil]; }
+- (void)periodChanged:(id)sender {
+    [[NSUserDefaults standardUserDefaults] setInteger:self.period.indexOfSelectedItem forKey:@"period"];
+    if (self.quotaWindows.count) [self displayQuota];
+    else [self refresh:nil];
+}
+- (void)chooseQuota:(NSMenuItem *)sender {
+    [self.period selectItemAtIndex:sender.tag];
+    [self periodChanged:self.period];
+}
+- (void)displayQuota {
+    // The backend orders by remaining quota. Resolve manual selection against
+    // the latest snapshot, including when the user switched during a refresh.
+    NSInteger choice = [NSUserDefaults.standardUserDefaults integerForKey:@"period"];
+    NSMutableArray<NSDictionary *> *ordered = [self.quotaWindows mutableCopy];
+    for (NSInteger index = 1; index <= 2; index++) {
+        BOOL available = NO;
+        for (NSDictionary *window in ordered) {
+            if (periodIndex(window) == index) available = YES;
+        }
+        [self.period itemAtIndex:index].enabled = available;
+        if (!available && choice == index) choice = 0;
+    }
+    [self.period selectItemAtIndex:choice];
+    if (choice && ordered.count == 2 && periodIndex(ordered[1]) == choice)
+        [ordered exchangeObjectAtIndex:0 withObjectAtIndex:1];
+
+    NSDictionary *current = ordered.firstObject;
+    self.value.stringValue = [NSString stringWithFormat:@"%@%%", current[@"remaining"]];
+    self.detail.stringValue = [NSString stringWithFormat:@"%@额度 · 重置 %@", current[@"window"], current[@"reset"]];
+    self.item.button.title = [@"◉ " stringByAppendingString:self.value.stringValue];
+    self.menuDetail.hidden = YES;
+    for (NSUInteger i = 0; i < self.quotaItems.count; i++) {
+        NSMenuItem *row = self.quotaItems[i];
+        row.hidden = i >= ordered.count;
+        if (row.hidden) continue;
+        NSDictionary *w = ordered[i];
+        row.title = [NSString stringWithFormat:@"%@额度  %@%%  ·  重置 %@", w[@"window"], w[@"remaining"], w[@"reset"]];
+        row.state = i == 0 ? NSControlStateValueOn : NSControlStateValueOff;
+        row.tag = periodIndex(w);
+        row.action = row.tag ? @selector(chooseQuota:) : NULL;
+    }
+}
+- (void)clearQuota {
+    self.quotaWindows = nil;
+    for (NSMenuItem *item in self.period.itemArray) item.enabled = YES;
+    for (NSMenuItem *row in self.quotaItems) row.hidden = YES;
+    self.menuDetail.hidden = NO;
+}
 - (NSString *)supportDirectory {
     NSString *base=NSSearchPathForDirectoriesInDomains(NSApplicationSupportDirectory,NSUserDomainMask,YES).firstObject;
     return [base stringByAppendingPathComponent:@"CodexQuotaMonitor"];
@@ -193,10 +254,10 @@
 }
 - (void)refresh:(id)sender {
     if (self.busy) return; self.busy=YES; self.status.stringValue=@"正在刷新…";
-    NSUserDefaults *d=NSUserDefaults.standardUserDefaults; NSArray *modes=@[@"auto",@"token",@"sub2api",@"newapi",@"custom"]; NSArray *periods=@[@"auto",@"fiveHour",@"weekly"];
+    NSUserDefaults *d=NSUserDefaults.standardUserDefaults; NSArray *modes=@[@"auto",@"token",@"sub2api",@"newapi",@"custom"];
     NSMutableDictionary *env=[NSProcessInfo.processInfo.environment mutableCopy];
     env[@"QUOTA_RELAY_ENABLED"]=([d objectForKey:@"enabled"] && ![d boolForKey:@"enabled"]) ? @"0" : @"1";
-    NSInteger mode=[d integerForKey:@"mode"], period=[d integerForKey:@"period"]; env[@"QUOTA_MODE"]=modes[MAX(0,MIN(4,mode))]; env[@"QUOTA_WINDOW"]=periods[MAX(0,MIN(2,period))];
+    NSInteger mode=[d integerForKey:@"mode"]; env[@"QUOTA_MODE"]=modes[MAX(0,MIN(4,mode))]; env[@"QUOTA_WINDOW"]=@"auto";
     env[@"QUOTA_BASE_URL"]=[d stringForKey:@"base"] ?: @""; env[@"QUOTA_SECRET"]=[self storedSecret]; env[@"QUOTA_USER_ID"]=[d stringForKey:@"userID"] ?: @""; env[@"QUOTA_ENDPOINT"]=[d stringForKey:@"endpoint"] ?: @""; env[@"QUOTA_JSON_PATH"]=[d stringForKey:@"path"] ?: @""; env[@"QUOTA_UNIT"]=[d stringForKey:@"unit"] ?: @"";
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0), ^{
         NSTask *task=[NSTask new]; task.executableURL=[NSURL fileURLWithPath:@"/usr/bin/python3"]; task.arguments=@[[NSBundle.mainBundle pathForResource:@"codex_quota_monitor" ofType:@"py"]]; task.environment=env;
@@ -204,13 +265,17 @@
         if ([task launchAndReturnError:&error]) { NSData *data=[[pipe fileHandleForReading] readDataToEndOfFile]; [task waitUntilExit]; result=[NSJSONSerialization JSONObjectWithData:data options:0 error:&error]; }
         dispatch_async(dispatch_get_main_queue(), ^{
             NSString *failure=result[@"error"] ?: error.localizedDescription;
-            if (failure || !result) { self.account.stringValue=@"暂时无法获取额度或余额"; self.item.button.title=@"◉ !"; self.value.stringValue=@"--"; self.detail.stringValue=@"查询失败"; self.status.stringValue=failure ?: @"无法读取额度"; self.menuDetail.title=self.status.stringValue; }
+            if (failure || !result) { [self clearQuota]; self.account.stringValue=@"暂时无法获取额度或余额"; self.item.button.title=@"◉ !"; self.value.stringValue=@"--"; self.detail.stringValue=@"查询失败"; self.status.stringValue=failure ?: @"无法读取额度"; self.menuDetail.title=self.status.stringValue; }
             else {
                 self.account.stringValue=[NSString stringWithFormat:@"%@ · %@",result[@"email"] ?: @"", result[@"plan"] ?: @""];
                 if (result[@"balance"]) {
+                    [self clearQuota];
                     double amount=[result[@"balance"] doubleValue]; NSString *formatted = amount>999 ? @"充足" : amount < -999 ? @"欠费" : fabs(amount)>=100 ? [NSString stringWithFormat:@"%.0f",amount] : fabs(amount)>=10 ? [NSString stringWithFormat:@"%.1f",amount] : [NSString stringWithFormat:@"%.2f",amount];
                     self.value.stringValue=formatted; self.detail.stringValue=[NSString stringWithFormat:@"%@ 余额",result[@"unit"]]; self.item.button.title=[@"◉ " stringByAppendingString:formatted]; self.menuDetail.title=[NSString stringWithFormat:@"余额 %.6g %@",amount,result[@"unit"]];
-                } else { self.value.stringValue=[NSString stringWithFormat:@"%@%%",result[@"remaining"]]; self.detail.stringValue=[NSString stringWithFormat:@"%@额度 · 重置 %@",result[@"window"],result[@"reset"]]; self.item.button.title=[@"◉ " stringByAppendingString:self.value.stringValue]; self.menuDetail.title=self.detail.stringValue; }
+                } else {
+                    self.quotaWindows = result[@"windows"];
+                    [self displayQuota];
+                }
                 self.status.stringValue=[@"更新于 " stringByAppendingString:[NSDateFormatter localizedStringFromDate:NSDate.date dateStyle:NSDateFormatterNoStyle timeStyle:NSDateFormatterMediumStyle]];
             }
             self.busy=NO;
