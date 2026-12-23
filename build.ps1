@@ -34,7 +34,7 @@ if (Test-Path -LiteralPath $hook) {
     /reference:System.Web.Extensions.dll `
     /reference:System.Security.dll `
     /out:$output `
-    $source
+    $source (Join-Path $projectRoot "CCSwitch.cs")
 
 if ($LASTEXITCODE -ne 0) {
     throw "Build failed with exit code $LASTEXITCODE."

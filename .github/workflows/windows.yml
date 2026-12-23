@@ -17,6 +17,8 @@ jobs:
           ./tests/FeishuHookIntegration.ps1
       - name: Build installer
         run: ./installer/build-installer.ps1
+      - name: Verify installation, startup and system version
+        run: ./tests/WindowsInstall.ps1
       - uses: actions/upload-artifact@v4
         with:
           name: Windows-setup

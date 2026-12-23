@@ -15,6 +15,11 @@ using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
+[assembly: System.Reflection.AssemblyVersion("0.3.15.0")]
+[assembly: System.Reflection.AssemblyFileVersion("0.3.15.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("0.3.15")]
+[assembly: System.Reflection.AssemblyProduct("Codex Quota Monitor")]
+
 namespace CodexQuotaMonitor
 {
     internal static class Program
@@ -167,6 +172,13 @@ namespace CodexQuotaMonitor
         private readonly Button _testFeishuButton;
         private readonly NotifyIcon _notifyIcon;
         private readonly ToolStripMenuItem _menuOpen;
+        private readonly ToolStripMenuItem[] _trayPeriods = new ToolStripMenuItem[2];
+        private readonly ToolStripMenuItem _menuAccounts;
+        private readonly CheckBox _accountsToggle;
+        private readonly ToolStripSeparator _accountAnchor = new ToolStripSeparator();
+        private readonly List<ToolStripItem> _accountItems = new List<ToolStripItem>();
+        private int _accountGeneration;
+        private bool _readingAccounts;
         private readonly ToolStripMenuItem _menuRefresh;
         private readonly ToolStripMenuItem _menuFeishu;
         private readonly ToolStripMenuItem _menuAutoStart;
@@ -293,6 +305,14 @@ namespace CodexQuotaMonitor
             _trayToggle.Location = new Point(18, 12);
             _trayToggle.CheckedChanged += OnTrayToggleChanged;
             settings.Controls.Add(_trayToggle);
+
+            _accountsToggle = new CheckBox {
+                Text = "显示 CC Switch 账号", AutoSize = true,
+                Location = new Point(208, 12), Checked = StartupSettings.ReadAccountsVisible(),
+                AutoCheck = false
+            };
+            _accountsToggle.Click += delegate { SetAccountsVisible(!_accountsToggle.Checked); };
+            settings.Controls.Add(_accountsToggle);
 
             _autoStartButton = CreateStartupButton(
                 StartupSettings.IsEnabled() ? "开机自启：已开启" : "开机自启：未开启",
@@ -434,6 +454,14 @@ namespace CodexQuotaMonitor
             _menuOpen = new ToolStripMenuItem("打开 Codex Quota");
             _menuOpen.Click += delegate { ShowWindow(); };
             trayMenu.Items.Add(_menuOpen);
+            for (int i = 0; i < _trayPeriods.Length; i++)
+            {
+                var period = new ToolStripMenuItem { Available = false };
+                period.Click += delegate { if (period.Tag != null) ChangeQuotaMode((string)period.Tag); };
+                _trayPeriods[i] = period;
+                trayMenu.Items.Add(period);
+            }
+            trayMenu.Items.Add(_accountAnchor);
             _menuRefresh = new ToolStripMenuItem("立即刷新");
             _menuRefresh.Click += delegate { RefreshQuotaAsync(); };
             trayMenu.Items.Add(_menuRefresh);
@@ -446,6 +474,9 @@ namespace CodexQuotaMonitor
                 quotaMenu.DropDownItems.Add(_quotaModeItems[i]);
             }
             trayMenu.Items.Add(quotaMenu);
+            _menuAccounts = new ToolStripMenuItem("显示 CC Switch 账号") { Checked = _accountsToggle.Checked };
+            _menuAccounts.Click += delegate { SetAccountsVisible(!_menuAccounts.Checked); };
+            trayMenu.Items.Add(_menuAccounts);
             SyncQuotaModeControls();
             ToolStripMenuItem intervalMenu = new ToolStripMenuItem("自动刷新间隔");
             for (int i = 0; i < IntervalPresets.Length; i++)
@@ -483,10 +514,7 @@ namespace CodexQuotaMonitor
             _notifyIcon.Text = "Codex Quota · 正在读取额度";
             _notifyIcon.ContextMenuStrip = trayMenu;
             _notifyIcon.Visible = true;
-            _notifyIcon.MouseClick += delegate(object sender, MouseEventArgs e)
-            {
-                if (e.Button == MouseButtons.Left) ShowWindow();
-            };
+            _notifyIcon.MouseClick += OpenTrayMenu;
             UpdateTrayIcon(null, null);
             UpdateStartupControls();
 
@@ -516,6 +544,7 @@ namespace CodexQuotaMonitor
                 Application.Idle -= RefreshOnStartup;
                 _refreshTimer.Dispose();
                 _notifyIcon.Visible = false;
+                _notifyIcon.ContextMenuStrip.Dispose();
                 _notifyIcon.Dispose();
                 if (_dynamicTrayIcon != null)
                 {
@@ -533,6 +562,93 @@ namespace CodexQuotaMonitor
             }
 
             base.Dispose(disposing);
+        }
+
+        [DllImport("user32.dll")]
+        private static extern bool SetForegroundWindow(IntPtr handle);
+
+        private void OpenTrayMenu(object sender, MouseEventArgs e)
+        {
+            // Right clicks are already handled by NotifyIcon.ContextMenuStrip.
+            if (e.Button != MouseButtons.Left) return;
+            var menu = _notifyIcon.ContextMenuStrip;
+            if (menu.Visible) { menu.Close(); return; }
+            menu.Show(Cursor.Position);
+            SetForegroundWindow(menu.Handle);
+        }
+
+        private void UpdatePeriodMenu()
+        {
+            var periods = CCSwitch.Periods(_lastSnapshot);
+            if (periods.Count > 0)
+            {
+                var selected = CodexDataService.SelectWindow(_lastSnapshot.Windows, _quotaMode);
+                long minutes = selected == null || !selected.ContainsKey("windowDurationMins") ? 0 : Convert.ToInt64(selected["windowDurationMins"]);
+                periods.Sort((a, b) => (b.WindowMinutes == minutes).CompareTo(a.WindowMinutes == minutes));
+                for (int i = 0; i < periods.Count; i++)
+                {
+                    var w = periods[i];
+                    var item = _trayPeriods[i];
+                    item.Text = w.WindowLabel + "额度  " + w.RemainingPercent + "%  ·  " + CCSwitch.Reset(w);
+                    item.Checked = selected != null && i == 0;
+                    item.Tag = w.WindowMinutes == 300 ? "fiveHour" : w.WindowMinutes == 10080 ? "weekly" : null;
+                    item.Enabled = item.Tag != null;
+                }
+            }
+            for (int i = 0; i < _trayPeriods.Length; i++) _trayPeriods[i].Available = i < periods.Count;
+        }
+
+        private void SetAccountsVisible(bool enabled)
+        {
+            try { StartupSettings.SaveAccountsVisible(enabled); }
+            catch (Exception) { MessageBox.Show(this, "无法保存 CC Switch 显示设置。"); return; }
+            _menuAccounts.Checked = enabled;
+            _accountsToggle.Checked = enabled;
+            _accountGeneration++;
+            if (enabled) RefreshAccountsAsync();
+            else RenderAccounts(null, null);
+        }
+
+        private async void RefreshAccountsAsync()
+        {
+            if (!_menuAccounts.Checked || IsDisposed || _readingAccounts) return;
+            int generation = _accountGeneration;
+            var active = _lastSnapshot;
+            _readingAccounts = true;
+            if (_accountItems.Count == 0) RenderAccounts(null, "正在读取 CC Switch 账号…");
+            List<AccountRow> accounts = null;
+            string notice = "授权中心暂无 ChatGPT 账号";
+            try
+            {
+                accounts = await Task.Run(() => CCSwitch.Read(CCSwitch.DirectoryPath, active, CCSwitch.Query));
+            }
+            catch (FileNotFoundException) { notice = "未找到 CC Switch 的 ChatGPT 授权记录"; }
+            catch (DirectoryNotFoundException) { notice = "未找到 CC Switch 配置目录"; }
+            catch (Exception) { notice = "暂时无法读取 CC Switch 账号"; }
+            finally { _readingAccounts = false; }
+            if (IsDisposed || !_menuAccounts.Checked) return;
+            if (generation != _accountGeneration) { RefreshAccountsAsync(); return; }
+            RenderAccounts(accounts, notice);
+        }
+
+        private void RenderAccounts(List<AccountRow> accounts, string notice)
+        {
+            var menu = _notifyIcon.ContextMenuStrip;
+            menu.SuspendLayout();
+            try
+            {
+                foreach (var item in _accountItems) { menu.Items.Remove(item); item.Dispose(); }
+                _accountItems.Clear();
+                if (accounts == null && notice == null) return;
+                _accountItems.Add(new ToolStripSeparator());
+                _accountItems.Add(new ToolStripLabel(accounts == null || accounts.Count == 0 ? notice :
+                    "CC Switch · ChatGPT  (" + accounts.Count + ")") { Font = _smallBoldFont });
+                if (accounts != null)
+                    foreach (var account in accounts) _accountItems.Add(new AccountMenuRow(account));
+                int index = menu.Items.IndexOf(_accountAnchor);
+                foreach (var item in _accountItems) menu.Items.Insert(index++, item);
+            }
+            finally { menu.ResumeLayout(true); }
         }
 
         private void RefreshOnStartup(object sender, EventArgs e)
@@ -562,6 +678,7 @@ namespace CodexQuotaMonitor
             catch (Exception ex)
             {
                 _lastSnapshot = null;
+                UpdatePeriodMenu();
                 ApplyError(ex.Message);
                 _dataService.Dispose();
                 _dataService = new CodexDataService();
@@ -572,6 +689,7 @@ namespace CodexQuotaMonitor
                 _refreshButton.Enabled = true;
                 _menuRefresh.Enabled = true;
                 _isRefreshing = false;
+                RefreshAccountsAsync();
             }
         }
 
@@ -643,6 +761,7 @@ namespace CodexQuotaMonitor
 
         private void DisplaySelectedQuota()
         {
+            UpdatePeriodMenu();
             try
             {
                 ApplySnapshot(_lastSnapshot.IsBalance
@@ -712,8 +831,9 @@ namespace CodexQuotaMonitor
             CodexProviderConfiguration activeProvider = null;
             try { activeProvider = CodexProviderConfiguration.Read(); }
             catch { }
-            bool thirdPartyEnabled = StartupSettings.ReadThirdPartyBalanceSettings().Enabled
-                && activeProvider != null && activeProvider.IsThirdParty;
+            var balanceSettings = StartupSettings.ReadThirdPartyBalanceSettings();
+            bool thirdPartyEnabled = balanceSettings.Enabled
+                && activeProvider != null && activeProvider.UsesRelay(balanceSettings);
 
             _quotaRing.DisplayValue = null;
             _quotaRing.DisplayUnit = null;
@@ -1622,6 +1742,24 @@ namespace CodexQuotaMonitor
                 as Dictionary<string, object> ?? new Dictionary<string, object>();
         }
 
+        public static bool ReadAccountsVisible()
+        {
+            try
+            {
+                object value;
+                return ReadSettings().TryGetValue("showCCSwitchAccounts", out value) && value is bool && (bool)value;
+            }
+            catch { return false; }
+        }
+
+        public static void SaveAccountsVisible(bool visible)
+        {
+            var settings = ReadSettings();
+            settings["showCCSwitchAccounts"] = visible;
+            Directory.CreateDirectory(ConfigDirectory);
+            File.WriteAllText(SettingsPath, Serializer.Serialize(settings), new UTF8Encoding(false));
+        }
+
         public static string ReadQuotaMode()
         {
             try
@@ -2033,11 +2171,11 @@ namespace CodexQuotaMonitor
         private static QuotaSnapshot Fetch(ThirdPartyBalanceSettings settings, bool allowOfficialProvider)
         {
             CodexProviderConfiguration active = CodexProviderConfiguration.Read();
-            if (!allowOfficialProvider && (active == null || !active.IsThirdParty))
+            if (!allowOfficialProvider && (active == null || !active.UsesRelay(settings)))
             {
                 throw new InvalidOperationException("Codex 当前使用的是官方 provider；切换到中转站后再测试。");
             }
-            if (allowOfficialProvider && (active == null || !active.IsThirdParty)
+            if (allowOfficialProvider && (active == null || !active.UsesRelay(settings))
                 && string.IsNullOrWhiteSpace(settings.BaseUrl)
                 && !(settings.Mode == "custom" && !string.IsNullOrWhiteSpace(settings.EndpointUrl)))
             {
@@ -2454,16 +2592,16 @@ namespace CodexQuotaMonitor
         public string EnvKey { get; private set; }
         public string ApiKey { get; private set; }
 
-        public bool IsThirdParty
+        public bool UsesRelay(ThirdPartyBalanceSettings settings)
         {
-            get
-            {
-                if (!string.Equals(Name, "openai", StringComparison.OrdinalIgnoreCase)) return true;
-                if (string.IsNullOrWhiteSpace(BaseUrl)) return false;
-                Uri uri;
-                return !Uri.TryCreate(BaseUrl, UriKind.Absolute, out uri)
-                    || !string.Equals(uri.Host, "api.openai.com", StringComparison.OrdinalIgnoreCase);
-            }
+            if (string.IsNullOrWhiteSpace(BaseUrl))
+                return !String.Equals(Name, "openai", StringComparison.OrdinalIgnoreCase)
+                    && (!String.IsNullOrWhiteSpace(settings.BaseUrl)
+                        || (settings.Mode == "custom" && !String.IsNullOrWhiteSpace(settings.EndpointUrl)));
+            Uri uri;
+            return !Uri.TryCreate(BaseUrl, UriKind.Absolute, out uri)
+                || (!String.Equals(uri.Host, "api.openai.com", StringComparison.OrdinalIgnoreCase)
+                    && !String.Equals(uri.Host, "chatgpt.com", StringComparison.OrdinalIgnoreCase));
         }
 
         private CodexProviderConfiguration() { }
@@ -2564,6 +2702,7 @@ namespace CodexQuotaMonitor
         public int RemainingPercent { get; set; }
         public DateTime? ResetsAt { get; set; }
         public string WindowLabel { get; set; }
+        public long WindowMinutes { get; set; }
         public bool IsBalance { get; set; }
         public decimal BalanceAmount { get; set; }
         public string BalanceUnit { get; set; }
@@ -2577,7 +2716,7 @@ namespace CodexQuotaMonitor
         {
             ThirdPartyBalanceSettings balanceSettings = StartupSettings.ReadThirdPartyBalanceSettings();
             CodexProviderConfiguration activeProvider = CodexProviderConfiguration.Read();
-            if (balanceSettings.Enabled && activeProvider != null && activeProvider.IsThirdParty)
+            if (balanceSettings.Enabled && activeProvider != null && activeProvider.UsesRelay(balanceSettings))
             {
                 _client.Stop();
                 return await ThirdPartyBalanceService.FetchAsync(balanceSettings, false);
@@ -2629,6 +2768,7 @@ namespace CodexQuotaMonitor
             snapshot.RemainingPercent = 100 - usedPercent;
             snapshot.ResetsAt = resetSeconds.HasValue ? FromUnixTimeSeconds(resetSeconds.Value) : (DateTime?)null;
             snapshot.WindowLabel = FormatWindow(durationMinutes);
+            snapshot.WindowMinutes = durationMinutes ?? 0;
             return snapshot;
         }
 
