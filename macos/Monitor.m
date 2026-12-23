@@ -210,13 +210,13 @@ static NSInteger periodIndex(NSDictionary *window) {
     NSDictionary *last=[self readSettings:@"notify-status.json"];
     NSString *info=last[@"message"];
     self.feishuStatus.stringValue=info.length ? [NSString stringWithFormat:@"上次自动通知  %@  %@", last[@"time"] ?: @"",info] :
-        @"例如【构建成功。】";
+        @"卡片支持标题、表格和代码块。";
 }
 - (void)showFeishuSettings:(id)sender {
     if (self.feishuSettings) { [self updateFeishuStatus]; [NSApp activateIgnoringOtherApps:YES]; [self.feishuSettings makeKeyAndOrderFront:nil]; return; }
     self.feishuSettings=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,470,220) styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
     self.feishuSettings.releasedWhenClosed=NO; self.feishuSettings.title=@"飞书任务通知"; [self.feishuSettings center]; NSView *view=self.feishuSettings.contentView;
-    [view addSubview:[self label:@"任务结束后，飞书只发送【最后回复】" frame:NSMakeRect(22,174,425,24) size:14]];
+    [view addSubview:[self label:@"任务结束后，将最后回复作为一张飞书卡片发送" frame:NSMakeRect(22,174,425,24) size:14]];
     NSDictionary *settings=[self readSettings:@"feishu-settings.json"];
     [view addSubview:[self label:@"机器人 Webhook" frame:NSMakeRect(22,136,125,24) size:13]];
     self.webhook=[[NSSecureTextField alloc] initWithFrame:NSMakeRect(150,134,295,28)]; self.webhook.placeholderString=@"https://open.feishu.cn/open-apis/bot/v2/hook/…"; self.webhook.stringValue=settings[@"webhook"] ?: @""; self.webhook.menu=[self textEditingMenu]; [view addSubview:self.webhook];

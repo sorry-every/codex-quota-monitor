@@ -67,7 +67,7 @@ macOS 版的安装和功能说明见 [macOS README](macos/README.md)。
 
 ## 飞书通知
 
-飞书通知是可选功能。程序设置页可以保存飞书自定义机器人的 Webhook，并在 Codex 任务完成或失败时发送通知。“发送测试”会经过同一个 Codex `notify` 回调脚本验证配置、脚本和 Webhook 链路。
+飞书通知是可选功能。程序设置页可以保存飞书自定义机器人的 Webhook。任务结束后，程序将最后一条助手回复作为一张飞书卡片发送，支持标题、加粗、列表、表格和代码块。卡片不附加设备名、提问或外层括号。超出单条消息大小限制时会截断并提示。“发送测试”会经过同一个 Codex `notify` 回调脚本验证配置、脚本和 Webhook 链路。
 
 Webhook 只保存在当前用户的：
 
@@ -75,7 +75,7 @@ Webhook 只保存在当前用户的：
 %APPDATA%\CodexQuotaMonitor\config.json
 ```
 
-通知脚本为 `codex-feishu-hook.ps1`。如果不使用飞书通知，可以忽略这个文件。
+通知脚本为 `codex-feishu-hook.ps1`。升级时安装程序会更新已启用的通知脚本，保留已有 Webhook。
 
 ## 第三方 API 余额
 
@@ -96,7 +96,7 @@ API 密钥和 Access Token 使用 Windows DPAPI 按当前用户加密保存在 `
 - 本工具不保存 Codex 登录令牌。
 - 当前登录账号的额度通过本机 Codex `app-server` 获取。
 - 源码仓库不包含账号配置、登录凭据、Webhook、日志或诊断结果。
-- 启用飞书通知后，任务状态和最后一条回复会按飞书机器人的配置发送到对应群聊。
+- 启用飞书通知后，最后一条回复会按飞书机器人的配置发送到对应群聊。
 
 ## 从源码构建
 
@@ -121,7 +121,7 @@ CodexQuotaMonitor.exe
 安装程序输出到：
 
 ```text
-release\CodexQuotaMonitor-0.3.15-Setup.exe
+release\CodexQuotaMonitor-0.3.16-Setup.exe
 ```
 
 安装为当前用户目录，不需要管理员权限；卸载入口位于 Windows 的“应用和功能”列表中。

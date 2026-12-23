@@ -22,6 +22,11 @@ $settingsDir = Join-Path $env:APPDATA 'CodexQuotaMonitor'
 New-Item -ItemType Directory -Force -Path $settingsDir | Out-Null
 $settings = Join-Path $settingsDir 'settings.json'
 Set-Content -LiteralPath $settings -Value '{"quotaDisplayMode":"weekly","refreshIntervalSeconds":120}' -Encoding utf8
+$hook = Join-Path $settingsDir 'codex-feishu-hook.ps1'
+Set-Content -LiteralPath $hook -Value '# Old hook' -Encoding utf8
+$config = Join-Path $settingsDir 'config.json'
+Set-Content -LiteralPath $config -Value '{"webhook":"placeholder"}' -Encoding utf8
+$configHash = (Get-FileHash $config).Hash
 $settingsHash = (Get-FileHash $settings).Hash
 $process = Start-Process -FilePath $setup.FullName -ArgumentList '/S' -Wait -PassThru
 if ($process.ExitCode -ne 0) { throw "Installer returned $($process.ExitCode)" }
@@ -30,6 +35,8 @@ $exe = Get-Item (Join-Path $dir 'CodexQuotaMonitor.exe')
 $systemVersion = (Get-ItemProperty $key).DisplayVersion
 if ($exe.VersionInfo.ProductVersion -ne $version -or $version -ne $systemVersion) { throw 'Version mismatch' }
 if ((Get-FileHash $exe.FullName).Hash -ne (Get-FileHash .\CodexQuotaMonitor.exe).Hash) { throw 'Installed executable mismatch' }
+if ((Get-FileHash $hook).Hash -ne (Get-FileHash .\codex-feishu-hook.ps1).Hash) { throw 'Notification hook not updated' }
+if ((Get-FileHash $config).Hash -ne $configHash) { throw 'Notification configuration changed' }
 $running = Get-Process -Name CodexQuotaMonitor -ErrorAction SilentlyContinue
 if ($running) { throw 'Unexpected running instance before launch' }
 $app = Start-Process -FilePath $exe.FullName -PassThru

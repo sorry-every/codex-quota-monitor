@@ -15,9 +15,9 @@ using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
-[assembly: System.Reflection.AssemblyVersion("0.3.15.0")]
-[assembly: System.Reflection.AssemblyFileVersion("0.3.15.0")]
-[assembly: System.Reflection.AssemblyInformationalVersion("0.3.15")]
+[assembly: System.Reflection.AssemblyVersion("0.3.16.0")]
+[assembly: System.Reflection.AssemblyFileVersion("0.3.16.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("0.3.16")]
 [assembly: System.Reflection.AssemblyProduct("Codex Quota Monitor")]
 
 namespace CodexQuotaMonitor
@@ -351,7 +351,7 @@ namespace CodexQuotaMonitor
             settings.Controls.Add(_refreshButton);
 
             Label feishuTitle = new Label();
-            feishuTitle.Text = "完成任务后通知飞书";
+            feishuTitle.Text = "完成任务后发送飞书卡片";
             feishuTitle.Font = _smallBoldFont;
             feishuTitle.AutoSize = true;
             feishuTitle.Location = new Point(18, 99);
@@ -888,8 +888,6 @@ namespace CodexQuotaMonitor
             _testFeishuButton.Text = "发送中…";
             try
             {
-                string testText = "Codex 飞书通知测试\n时间：" +
-                    DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss", CultureInfo.CurrentCulture);
                 await FeishuNotifier.SendHookTestAsync(webhook);
                 _feishuStatusLabel.Text = "测试消息已发送，请查看飞书群。";
                 _notifyIcon.ShowBalloonTip(2500, "测试成功", "飞书已经收到测试消息。", ToolTipIcon.Info);
@@ -1488,7 +1486,6 @@ namespace CodexQuotaMonitor
             Directory.CreateDirectory(ConfigDirectory);
             Dictionary<string, object> config = new Dictionary<string, object>();
             config["webhook"] = webhook.Trim();
-            config["max_message_chars"] = 6000;
             File.WriteAllText(
                 ConfigPath,
                 Serializer.Serialize(config),
@@ -1501,46 +1498,6 @@ namespace CodexQuotaMonitor
             }
             File.Copy(bundledHook, HookPath, true);
             InstallCodexNotifyHook();
-        }
-
-        public static Task SendTextAsync(string webhook, string text)
-        {
-            return Task.Run(delegate
-            {
-                Dictionary<string, object> content = new Dictionary<string, object>();
-                content["text"] = text;
-                Dictionary<string, object> payload = new Dictionary<string, object>();
-                payload["msg_type"] = "text";
-                payload["content"] = content;
-
-                string responseText;
-                using (WebClient client = new WebClient())
-                {
-                    client.Headers[HttpRequestHeader.ContentType] = "application/json; charset=utf-8";
-                    client.Encoding = Encoding.UTF8;
-                    responseText = client.UploadString(webhook.Trim(), "POST", Serializer.Serialize(payload));
-                }
-
-                if (string.IsNullOrWhiteSpace(responseText))
-                {
-                    return;
-                }
-
-                Dictionary<string, object> response = Serializer.DeserializeObject(responseText) as Dictionary<string, object>;
-                if (response == null || !response.ContainsKey("code"))
-                {
-                    return;
-                }
-
-                int code = Convert.ToInt32(response["code"], CultureInfo.InvariantCulture);
-                if (code != 0)
-                {
-                    string message = response.ContainsKey("msg")
-                        ? Convert.ToString(response["msg"], CultureInfo.InvariantCulture)
-                        : "飞书返回错误";
-                    throw new InvalidOperationException(message);
-                }
-            });
         }
 
         public static Task SendHookTestAsync(string webhook)
@@ -1557,7 +1514,7 @@ namespace CodexQuotaMonitor
                 testEvent["type"] = "agent-turn-complete";
                 testEvent["turn-id"] = "codex-quota-monitor-test";
                 testEvent["input-messages"] = new[] { "Codex Quota Monitor 通知链路测试" };
-                testEvent["last-assistant-message"] = "这是一条通过 Codex notify 回调脚本发送的测试消息。";
+                testEvent["last-assistant-message"] = "**飞书卡片测试成功**\n任务结束后，最后回复会显示在这里。";
 
                 ProcessStartInfo startInfo = new ProcessStartInfo();
                 startInfo.FileName = powerShellPath;

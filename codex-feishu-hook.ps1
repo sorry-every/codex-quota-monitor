@@ -20,6 +20,44 @@ function Write-HookLog {
     }
 }
 
+function ConvertTo-CardJson {
+    param([string]$Text)
+    @{
+        msg_type = 'interactive'
+        card = @{
+            schema = '2.0'
+            config = @{ update_multi = $true }
+            body = @{ elements = @(@{ tag = 'markdown'; content = $Text }) }
+        }
+    } | ConvertTo-Json -Depth 10 -Compress
+}
+
+function New-CardPayload {
+    param([string]$Text)
+    # Disable mentions, including @all, in generated replies.
+    $Text = ($Text -replace '<(?=/?at\b)', '&#60;').Replace("`r`n", "`n")
+    $utf8 = [System.Text.Encoding]::UTF8
+    $limit = 20000
+    $hi = [Math]::Min($Text.Length, $limit)
+    $payload = ConvertTo-CardJson $Text.Substring(0, $hi)
+    if ($utf8.GetByteCount($payload) -le $limit) { return $payload }
+
+    # Count JSON escapes and card structure, leaving room for the truncation notice.
+    $lo = 0
+    while ($lo + 1 -lt $hi) {
+        $mid = ($lo + $hi) -shr 1
+        $candidate = ConvertTo-CardJson $Text.Substring(0, $mid)
+        if ($utf8.GetByteCount($candidate) -le $limit - 100) { $lo = $mid }
+        else { $hi = $mid }
+    }
+    if ($lo -gt 0 -and [char]::IsHighSurrogate($Text[$lo - 1])) { $lo-- }
+    $prefix = $Text.Substring(0, $lo)
+    if ([regex]::Matches($prefix, '(?m)^ {0,3}```').Count % 2) {
+        $prefix += "`n" + '```'
+    }
+    ConvertTo-CardJson ($prefix + "`n`n…内容已截断，请在 Codex 查看完整回复。")
+}
+
 $rawEvent = ""
 if (-not [string]::IsNullOrWhiteSpace($env:CODEX_QUOTA_TEST_EVENT)) {
     $rawEvent = $env:CODEX_QUOTA_TEST_EVENT
@@ -41,13 +79,12 @@ try {
     $event = $rawEvent | ConvertFrom-Json
     Write-HookLog "Received Codex event: $([string]$event.type)."
 } catch {
-    Write-HookLog "Invalid Codex event JSON: $($_.Exception.Message) PayloadLength=$($rawEvent.Length)"
+    Write-HookLog "Invalid Codex event JSON. PayloadLength=$($rawEvent.Length)"
     exit 0
 }
 
 $eventType = [string]$event.type
-if (-not [string]::IsNullOrWhiteSpace($eventType) -and
-    $eventType -ne "agent-turn-complete") {
+if ($eventType -ne "agent-turn-complete") {
     Write-HookLog "Ignored Codex event: $eventType."
     exit 0
 }
@@ -61,53 +98,10 @@ try {
 
     $lastMessage = [string]$event.'last-assistant-message'
     if ([string]::IsNullOrWhiteSpace($lastMessage)) {
-        $lastMessage = "Codex 本次任务已完成。"
+        $lastMessage = "Codex 本次任务已结束。"
     }
 
-    $taskName = ""
-    $inputMessages = $event.'input-messages'
-    if ($null -ne $inputMessages -and $inputMessages.Count -gt 0) {
-        $taskName = [string]$inputMessages[0]
-    }
-    if ([string]::IsNullOrWhiteSpace($taskName)) {
-        $taskName = "未命名任务"
-    }
-    $taskName = ($taskName -replace "\s+", " ").Trim()
-    if ($taskName.Length -gt 120) {
-        $taskName = $taskName.Substring(0, 120) + "…"
-    }
-
-    $executionStatus = "执行完成"
-    $statusValue = ([string]$event.status).ToLowerInvariant()
-    $resultValue = ([string]$event.result).ToLowerInvariant()
-    $errorValue = [string]$event.error
-    if (
-        $statusValue -match "fail|error|exception|cancel|abort|失败|错误|异常" -or
-        $resultValue -match "fail|error|exception|失败|错误|异常" -or
-        -not [string]::IsNullOrWhiteSpace($errorValue) -or
-        $lastMessage -match "(?im)^\s*(error|failed|failure|exception|traceback|错误|失败|报错|异常)\s*[:：]"
-    ) {
-        $executionStatus = "执行失败"
-    }
-
-    if ($lastMessage.Length -gt 6000) {
-        $lastMessage = $lastMessage.Substring(0, 6000) + "`n…内容已截断"
-    }
-
-    $text = @"
-$executionStatus
-项目：$taskName
-结果：
-$lastMessage
-"@
-
-    $payload = @{
-        msg_type = "text"
-        content = @{
-            text = $text
-        }
-    } | ConvertTo-Json -Compress -Depth 5
-
+    $payload = New-CardPayload $lastMessage
     $body = [System.Text.Encoding]::UTF8.GetBytes($payload)
     $response = Invoke-RestMethod `
         -Uri $webhook `
@@ -116,13 +110,16 @@ $lastMessage
         -Body $body `
         -TimeoutSec 10
 
-    if ($null -ne $response.code -and [int]$response.code -ne 0) {
-        throw "Feishu returned code $($response.code): $($response.msg)"
+    $code = $response.code
+    if ($null -eq $code) { $code = $response.StatusCode }
+    if ([string]$code -ne '0') {
+        if ([string]$code -match '^\d{1,10}$') { Write-HookLog "Feishu error code $code." }
+        throw 'Feishu did not confirm delivery.'
     }
 
     Write-HookLog "Feishu notification sent."
 } catch {
-    Write-HookLog "Notification failed: $($_.Exception.Message)"
+    Write-HookLog "Notification failed: $($_.Exception.GetType().Name)"
     if ($env:CODEX_QUOTA_TEST_MODE -eq "1") {
         exit 1
     }

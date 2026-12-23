@@ -424,14 +424,39 @@ def validate_webhook(url):
         raise NotificationError('请从飞书群机器人设置复制完整的 HTTPS Webhook 地址。')
 
 
+def card_payload(message):
+    # Keep model output from triggering Feishu mentions, including @all.
+    message = re.sub(r'<(?=/?at\b)', '&#60;', message, flags=re.I).replace('\r\n', '\n')
+
+    def encode(text):
+        card = {'schema': '2.0', 'config': {'update_multi': True},
+                'body': {'elements': [{'tag': 'markdown', 'content': text}]}}
+        return json.dumps({'msg_type': 'interactive', 'card': card}, ensure_ascii=False,
+                          separators=(',', ':')).encode()
+
+    # Count the entire encoded request, including JSON escapes and card structure.
+    limit = 20000
+    payload = encode(message[:limit])
+    if len(payload) <= limit:
+        return payload
+    lo, hi = 0, limit
+    while lo + 1 < hi:
+        mid = (lo + hi) // 2
+        if len(encode(message[:mid])) <= limit - 100:
+            lo = mid
+        else:
+            hi = mid
+    prefix = message[:lo]
+    if len(re.findall(r'(?m)^ {0,3}```', prefix)) % 2:
+        prefix += '\n```'
+    return encode(prefix + '\n\n…内容已截断，请在 Codex 查看完整回复。')
+
+
 def send_feishu(event, settings, timeout=10):
     webhook = settings.get('webhook')
     validate_webhook(webhook)
-    last = str(event.get('last-assistant-message') or 'Codex 本次任务已完成。')
-    if len(last.encode()) > 18000:
-        last = last.encode()[:18000].decode(errors='ignore') + '\n…内容已截断'
-    text = '【' + last + '】'
-    payload = json.dumps({'msg_type': 'text', 'content': {'text': text}}, ensure_ascii=False).encode()
+    last = str(event.get('last-assistant-message') or '')
+    payload = card_payload(last if last.strip() else 'Codex 本次任务已结束。')
     request = urllib.request.Request(webhook, data=payload, headers={'Content-Type': 'application/json; charset=utf-8'})
     with urllib.request.urlopen(request, timeout=timeout) as response:
         body = response.read(1048577)
@@ -508,7 +533,7 @@ def notification_main(args):
         settings = json.load(sys.stdin)
         validate_webhook(settings.get('webhook'))
         if mode == '--test-settings':
-            send_feishu({'last-assistant-message': '飞书任务通知测试成功。'}, settings)
+            send_feishu({'last-assistant-message': '**飞书卡片测试成功**\n任务结束后，最后回复会显示在这里。'}, settings)
         else:
             install_notify_hook()
             write_json(notification_paths()[1], {'webhook': settings['webhook']})

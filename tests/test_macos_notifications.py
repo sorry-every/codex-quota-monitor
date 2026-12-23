@@ -32,6 +32,36 @@ class Notifications(unittest.TestCase):
                       'input-messages': ['private'], 'last-assistant-message': '测试结果ABC'}
         self.save()
 
+    def card_content(self, post):
+        post.assert_called_once()
+        data = post.call_args.args[0].data
+        self.assertLessEqual(len(data), 20000)
+        payload = json.loads(data)
+        self.assertEqual(payload['msg_type'], 'interactive')
+        self.assertNotIn('content', payload)
+        self.assertEqual(payload['card']['schema'], '2.0')
+        self.assertTrue(payload['card']['config']['update_multi'])
+        element, = payload['card']['body']['elements']
+        self.assertEqual(element['tag'], 'markdown')
+        return element['content']
+
+    @patch('urllib.request.urlopen')
+    def test_card_markdown_and_mentions(self, post):
+        post.return_value.__enter__.return_value.read.return_value = b'{"code":0}'
+        text = Path(__file__).with_name('feishu-card.md').read_text().strip()
+        self.event['last-assistant-message'] = text + '\r\n<at id=all></at>'
+        self.assertEqual(monitor.dispatch(json.dumps(self.event), True), 0)
+        self.assertEqual(self.card_content(post), text + '\n&#60;at id=all>&#60;/at>')
+
+    @patch('urllib.request.urlopen')
+    def test_card_size_includes_json_escapes(self, post):
+        post.return_value.__enter__.return_value.read.return_value = b'{"code":0}'
+        self.event['last-assistant-message'] = '```text\n' + '测试💡"\\\n' * 2500
+        self.assertEqual(monitor.dispatch(json.dumps(self.event), True), 0)
+        text = self.card_content(post)
+        self.assertIn('\n```\n\n…内容已截断', text)
+        self.assertNotIn('\ufffd', text)
+
     def save(self):
         with patch('sys.stdin', io.StringIO(json.dumps(self.data))):
             self.assertEqual(monitor.notification_main(['--save-settings']), 0)
@@ -74,7 +104,7 @@ class Notifications(unittest.TestCase):
     def test_payload_and_redaction(self, post):
         post.return_value.__enter__.return_value.read.return_value = b'{"code":0}'
         self.assertEqual(monitor.dispatch(json.dumps(self.event), True), 0)
-        self.assertEqual(json.loads(post.call_args.args[0].data)['content']['text'], '【测试结果ABC】')
+        self.assertEqual(self.card_content(post), '测试结果ABC')
         for name in ('notify-status.json', 'notify-recent.json'):
             content = (self.support / name).read_text()
             for secret in ('private', '测试结果ABC', self.data['webhook']):
@@ -87,7 +117,7 @@ class Notifications(unittest.TestCase):
         monitor.write_json(self.settings, self.data)
         self.event['last-assistant-message'] = '第一行\n第二行'
         self.assertEqual(monitor.dispatch(json.dumps(self.event), True), 0)
-        self.assertEqual(json.loads(post.call_args.args[0].data)['content']['text'], '【第一行\n第二行】')
+        self.assertEqual(self.card_content(post), '第一行\n第二行')
         self.save()
         self.assertEqual(json.loads(self.settings.read_text()), {'webhook': self.data['webhook']})
 
@@ -96,7 +126,7 @@ class Notifications(unittest.TestCase):
         post.return_value.__enter__.return_value.read.return_value = b'{"code":0}'
         with patch('sys.stdin', io.StringIO(json.dumps(self.data))):
             self.assertEqual(monitor.notification_main(['--test-settings']), 0)
-        self.assertEqual(json.loads(post.call_args.args[0].data)['content']['text'], '【飞书任务通知测试成功。】')
+        self.assertEqual(self.card_content(post), '**飞书卡片测试成功**\n任务结束后，最后回复会显示在这里。')
 
     @patch('urllib.request.urlopen')
     def test_rejected_then_retried(self, post):
