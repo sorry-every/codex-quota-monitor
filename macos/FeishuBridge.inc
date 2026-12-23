@@ -27,7 +27,7 @@
             [view addSubview:f];
         }
         [view addSubview:[self button:@"选择…" action:@selector(chooseProject:) frame:NSMakeRect(445,161,80,32)]];
-        self.bridgeWrite=[NSButton checkboxWithTitle:@"允许申请项目写入，每次仍需在飞书确认" target:nil action:NULL];
+        self.bridgeWrite=[NSButton checkboxWithTitle:@"允许申请写入及同聊（同聊沿用桌面权限）" target:nil action:NULL];
         self.bridgeWrite.frame=NSMakeRect(130,128,390,25);
         self.bridgeWrite.state=[d[@"AllowWrite"] boolValue]?NSControlStateValueOn:NSControlStateValueOff;
         [view addSubview:self.bridgeWrite];

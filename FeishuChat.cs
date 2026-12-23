@@ -56,7 +56,7 @@ namespace CodexQuotaMonitor
                 using (var picker = new FolderBrowserDialog())
                     if (picker.ShowDialog(this) == DialogResult.OK) project.Text = picker.SelectedPath;
             });
-            Add(write, "允许申请项目写入，每次仍需在飞书确认", 120, 198, 380, 24);
+            Add(write, "允许申请写入及同聊（同聊沿用桌面权限）", 120, 198, 380, 24);
             Add(status, "尚未连接。保存后，请在飞书私聊机器人完成配对。", 22, 236, 492, 48);
             ActionButton("解除配对", 22, 298, 98, delegate {
                 Disconnect();

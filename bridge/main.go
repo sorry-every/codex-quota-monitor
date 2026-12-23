@@ -42,7 +42,11 @@ type retryRequest struct {
 	expires       time.Time
 }
 type bridge struct {
-	retry retryRequest
+	lifetime context.Context
+	shared   string
+	unshare  context.CancelFunc
+	offer    retryRequest
+	retry    retryRequest
 	config
 	client           *api
 	state            state
@@ -202,7 +206,7 @@ func (b *bridge) accept(m message) (bool, bool) {
 	return true, newPair
 }
 
-const help = "**飞书私聊已连接**\n\n直接发送问题或单张截图，可以连续追问。\n\n- `/新建` 开始新会话\n- `/会话` 列出项目和子目录会话，支持上一页和下一页\n- 搜索会话 关键词、切换到 会话名、`/绑定 1` 继续原会话\n- 当前会话、查看历史\n- `/接续 1` 复制对应会话上下文\n- `/额度` 查看当前官方账号额度\n- `/停止` 中止当前任务\n- `/写入 任务描述` 申请一次项目写入，需本机已开启该权限"
+const help = "**飞书私聊已连接**\n\n直接发送问题或单张截图，可以连续追问。\n\n- /同聊 在桌面原会话排队对话，/关闭同聊 退出。桌面任务需在桌面停止。\n\n- `/新建` 开始新会话\n- `/会话` 列出项目和子目录会话，支持上一页和下一页\n- 搜索会话 关键词、切换到 会话名、`/绑定 1` 继续原会话\n- 当前会话、查看历史\n- `/接续 1` 复制对应会话上下文\n- `/额度` 查看当前官方账号额度\n- `/停止` 中止当前任务\n- `/写入 任务描述` 申请一次项目写入，需本机已开启该权限"
 
 func (b *bridge) run(ctx context.Context) {
 	for {
@@ -248,6 +252,9 @@ func (b *bridge) handle(ctx context.Context, m message) {
 			_, _ = b.client.send(context.Background(), m.user, id, title, "任务已中止或超时。")
 		}
 	}()
+	if m.text != "/确认同聊" {
+		b.offer = retryRequest{}
+	}
 	fork := false
 	if m.text == "/复制并继续" {
 		r := b.retry
@@ -281,6 +288,15 @@ func (b *bridge) handle(ctx context.Context, m message) {
 	}
 	if !write {
 		switch {
+		case text == "/关闭同聊":
+			b.endShare()
+			send("同聊已关闭。已排队的消息仍由桌面处理。")
+			return
+		case text == "/停止" && b.shared != "":
+			send("同聊中的队列和任务由桌面管理，请在 Codex 中取消或停止。")
+			return
+		case text == "/同聊" || text == "/确认同聊":
+			op = "share"
 		case m.target != "":
 			op, q = "direct", m.target
 		case text == "/" || text == "／" || text == "/菜单":
@@ -292,6 +308,7 @@ func (b *bridge) handle(ctx context.Context, m message) {
 			send(help)
 			return
 		case op == "new":
+			b.endShare()
 			b.state.Original = false
 			b.state.ThreadID = ""
 			b.choices = nil
@@ -302,6 +319,10 @@ func (b *bridge) handle(ctx context.Context, m message) {
 			send("已切换到新会话，请发送问题。")
 			return
 		case strings.HasPrefix(text, "/写入 "):
+			if b.shared != "" {
+				send("同聊使用桌面会话权限，请直接发送文字或先 /关闭同聊。")
+				return
+			}
 			if !b.AllowWrite {
 				send("此设备仅允许只读对话。请在电脑上手动开启项目写入。")
 				return
@@ -340,7 +361,45 @@ func (b *bridge) handle(ctx context.Context, m message) {
 		send(srv.quota())
 		return
 	}
+	if op == "share" {
+		if !b.AllowWrite || b.state.ThreadID == "" {
+			send("需先在电脑上开启项目写入并绑定桌面会话。")
+			return
+		}
+		t, e := srv.checked(b.state.ThreadID, b.Project)
+		if e != nil {
+			send("当前会话不可用，请重新选择。")
+			return
+		}
+		title = t.label()
+		if b.shared == t.ID {
+			send("当前已开启同聊。")
+			return
+		}
+		if text == "/同聊" {
+			note, btn := b.invite(t, message{})
+			buttons = []obj{btn}
+			send(note)
+			return
+		}
+		r := b.offer
+		if r.token == "" || m.target != r.token || r.thread != t.ID || time.Now().After(r.expires) {
+			send("确认已过期，请发送 /同聊。")
+			return
+		}
+		if b.startShare(ctx, srv, t, m.user) != nil {
+			send("无法订阅原会话，未开启同聊。")
+			return
+		}
+		if r.msg.text == "" {
+			send("已开启同聊。请保持桌面会话打开。发送 /关闭同聊 可退出。")
+			return
+		}
+		text = r.msg.text
+		op = ""
+	}
 	if op != "" {
+		oldID := b.state.ThreadID
 		title = "会话管理"
 		var reply string
 		if op == "direct" || op == "switch" {
@@ -349,13 +408,47 @@ func (b *bridge) handle(ctx context.Context, m message) {
 			reply = b.manage(srv, op, q)
 		}
 		buttons = b.listButtons(reply)
+		if b.state.ThreadID != oldID {
+			b.endShare()
+			if b.state.Original && b.AllowWrite {
+				note, btn := b.invite(thread{ID: b.state.ThreadID}, message{})
+				reply += "\n\n" + note
+				buttons = []obj{btn}
+			}
+		}
 		send(reply)
 		return
 	}
 	tid := b.state.ThreadID
+	if tid != "" && tid == b.shared {
+		if m.key != "" || write || fork {
+			send("同聊仅支持文字。图片分析请先 /关闭同聊。")
+			return
+		}
+		t, e := srv.checked(tid, b.Project)
+		if e != nil || !b.AllowWrite {
+			b.endShare()
+			send("会话或权限已变化，已关闭同聊。")
+			return
+		}
+		title = t.label() + " · 同聊"
+		if desktopQueue(ctx, b.Codex, b.Project, tid, text) != nil {
+			send("未确认入队。请检查桌面队列和 Codex 版本，避免重复发送。")
+			return
+		}
+		send("已排入桌面原会话，等待回复。请保持该会话打开。")
+		return
+	}
 	if (fork || b.state.Original) && tid != "" {
 		orig, err := srv.checked(tid, b.Project)
 		if err != nil || orig.activity() != "空闲" {
+			if err == nil && orig.activity() == "运行中" && !fork && !write && m.key == "" && b.AllowWrite {
+				title = orig.label()
+				note, btn := b.invite(orig, m)
+				buttons = []obj{btn}
+				send("桌面正在运行。" + note)
+				return
+			}
 			send("原会话正在运行或状态未知，未发送。请稍后再试。")
 			return
 		}
@@ -369,7 +462,16 @@ func (b *bridge) handle(ctx context.Context, m message) {
 		}
 		b.retry = retryRequest{msg: m, thread: tid, token: code(), expires: time.Now().Add(5 * time.Minute)}
 		buttons = []obj{button("复制并继续", "retry", b.retry.token)}
-		send("原会话保持不变。5 分钟内点击下方按钮或发送 /复制并继续，将复制上下文并在副本中处理刚才的问题。后续对话不会同步回原会话。")
+		note := "复制并继续会创建独立副本，不会同步回原会话。"
+		if m.key == "" && b.AllowWrite {
+			if orig, e := srv.checked(tid, b.Project); e == nil {
+				title = orig.label() + " · 桌面占用"
+				info, btn := b.invite(orig, m)
+				buttons = append([]obj{btn}, buttons...)
+				note = info + "\n\n" + note
+			}
+		}
+		send(note)
 		return
 	}
 	if err != nil {
@@ -515,6 +617,7 @@ func main() {
 	defer cancel()
 	go func() { io.Copy(io.Discard, input); cancel() }()
 	b := &bridge{config: c, client: &api{root: "https://open.feishu.cn/open-apis", id: c.AppID, secret: c.Secret, http: &http.Client{Timeout: 12 * time.Second}}, queue: make(chan message, 8)}
+	b.lifetime = ctx
 	b.load()
 	if _, err = b.client.access(ctx); err != nil {
 		status("连接失败，请检查网络和自建应用凭据。")

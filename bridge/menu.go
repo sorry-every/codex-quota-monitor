@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-var actions = map[string]string{"sessions": "/会话", "quota": "/额度", "menu": "/", "current": "/当前", "history": "/历史", "new": "/新建", "stop": "/停止", "help": "/帮助", "next": "/下一页", "prev": "/上一页", "retry": "/复制并继续", "bind": "/绑定"}
+var actions = map[string]string{"share": "/确认同聊", "sessions": "/会话", "quota": "/额度", "menu": "/", "current": "/当前", "history": "/历史", "new": "/新建", "stop": "/停止", "help": "/帮助", "next": "/下一页", "prev": "/上一页", "retry": "/复制并继续", "bind": "/绑定"}
 
 // Feishu sends card callbacks in microseconds and menu events in milliseconds.
 func eventMillis(raw string) (int64, error) {
@@ -34,7 +34,7 @@ func eventMillis(raw string) (int64, error) {
 }
 func (b *bridge) click(h *larkevent.EventHeader, user, key, target string) error {
 	cmd := actions[key]
-	if h == nil || h.AppID != b.AppID || h.EventID == "" || cmd == "" || user == "" || (key == "bind" || key == "retry") != (target != "") {
+	if h == nil || h.AppID != b.AppID || h.EventID == "" || cmd == "" || user == "" || (key == "bind" || key == "retry" || key == "share") != (target != "") {
 		return errors.New("invalid action")
 	}
 	ms, err := eventMillis(h.CreateTime)

@@ -285,7 +285,7 @@ func (b *bridge) manage(s *server, op, q string) string {
 	if op != "copy" && t.ID == b.state.ThreadID {
 		return "已是当前会话：" + target.label()
 	}
-	if activity := t.activity(); activity != "空闲" {
+	if activity := t.activity(); activity != "空闲" && !(activity == "运行中" && op != "copy" && b.AllowWrite) {
 		return "「" + t.label() + "」状态为" + activity + "，未切换。请等桌面任务结束后再试。"
 	}
 	note := "已绑定原会话"
