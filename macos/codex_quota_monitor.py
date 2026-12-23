@@ -424,14 +424,38 @@ def validate_webhook(url):
         raise NotificationError('请从飞书群机器人设置复制完整的 HTTPS Webhook 地址。')
 
 
-def card_payload(message):
+def session_title(event):
+    name = event.get('thread-name') or event.get('thread_name')
+    thread = event.get('thread-id') or event.get('thread_id')
+    if not name and thread:
+        home = os.environ.get('CODEX_HOME') or os.path.expanduser('~/.codex')
+        try:
+            with open(os.path.join(home, 'session_index.jsonl'), encoding='utf-8', errors='replace') as index:
+                for line in index:
+                    if thread not in line:
+                        continue
+                    try:
+                        row = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(row, dict) and row.get('id') == thread:
+                        name = row.get('thread_name')
+        except OSError:
+            pass
+    title = ' '.join(name.split()) if isinstance(name, str) else ''
+    return '【' + (title[:79] + '…' if len(title) > 80 else title or 'Codex') + '】'
+
+
+def card_payload(message, title='【Codex】', keyword=False):
     # Keep model output from triggering Feishu mentions, including @all.
     message = re.sub(r'<(?=/?at\b)', '&#60;', message, flags=re.I).replace('\r\n', '\n')
 
     def encode(text):
         card = {'schema': '2.0', 'config': {'update_multi': True},
-                'header': {'template': 'blue', 'title': {'tag': 'plain_text', 'content': '【Codex】'}},
+                'header': {'template': 'blue', 'title': {'tag': 'plain_text', 'content': title}},
                 'body': {'elements': [{'tag': 'markdown', 'content': text}]}}
+        if keyword:
+            card['header']['subtitle'] = {'tag': 'plain_text', 'content': '【Codex】'}
         return json.dumps({'msg_type': 'interactive', 'card': card}, ensure_ascii=False,
                           separators=(',', ':')).encode()
 
@@ -457,18 +481,26 @@ def send_feishu(event, settings, timeout=10):
     webhook = settings.get('webhook')
     validate_webhook(webhook)
     last = str(event.get('last-assistant-message') or '')
-    payload = card_payload(last if last.strip() else 'Codex 本次任务已结束。')
+    message = last if last.strip() else 'Codex 本次任务已结束。'
+    title = session_title(event)
+    code = post_card(webhook, card_payload(message, title), timeout)
+    # 19024 means Feishu explicitly rejected the message. Never retry a timeout.
+    if str(code) == '19024' and title != '【Codex】':
+        code = post_card(webhook, card_payload(message, title, True), timeout)
+    if str(code) == '19024':
+        raise NotificationError('飞书关键词不匹配（19024）。请确认机器人允许【Codex】。')
+    if str(code) != '0':
+        if str(code).isdigit():
+            raise NotificationError('飞书拒绝了消息，错误码 ' + str(code)[:10] + '。请检查机器人安全设置。')
+        raise NotificationError('飞书未返回成功确认。')
+
+
+def post_card(webhook, payload, timeout):
     request = urllib.request.Request(webhook, data=payload, headers={'Content-Type': 'application/json; charset=utf-8'})
     with urllib.request.urlopen(request, timeout=timeout) as response:
         body = response.read(1048577)
     result = json.loads(body)
-    code = result.get('code', result.get('StatusCode')) if isinstance(result, dict) else None
-    if str(code) != '0':
-        if str(code) == '19024':
-            raise NotificationError('飞书关键词不匹配（19024）。请确认机器人允许标题【Codex】。')
-        if str(code).isdigit():
-            raise NotificationError('飞书拒绝了消息，错误码 ' + str(code)[:10] + '。请检查机器人安全设置。')
-        raise NotificationError('飞书未返回成功确认。')
+    return result.get('code', result.get('StatusCode')) if isinstance(result, dict) else None
 
 
 def safe_error(exc):

@@ -15,9 +15,9 @@ using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
-[assembly: System.Reflection.AssemblyVersion("0.3.16.0")]
-[assembly: System.Reflection.AssemblyFileVersion("0.3.16.0")]
-[assembly: System.Reflection.AssemblyInformationalVersion("0.3.16")]
+[assembly: System.Reflection.AssemblyVersion("0.3.17.0")]
+[assembly: System.Reflection.AssemblyFileVersion("0.3.17.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("0.3.17")]
 [assembly: System.Reflection.AssemblyProduct("Codex Quota Monitor")]
 
 namespace CodexQuotaMonitor
@@ -181,6 +181,7 @@ namespace CodexQuotaMonitor
         private bool _readingAccounts;
         private readonly ToolStripMenuItem _menuRefresh;
         private readonly ToolStripMenuItem _menuFeishu;
+        private readonly FeishuChat _chat;
         private readonly ToolStripMenuItem _menuAutoStart;
         private readonly ToolStripMenuItem _menuSilentStart;
         private readonly System.Windows.Forms.Timer _refreshTimer;
@@ -505,6 +506,8 @@ namespace CodexQuotaMonitor
             _menuFeishu = new ToolStripMenuItem("飞书通知设置");
             _menuFeishu.Click += delegate { ShowFeishuSettings(); };
             trayMenu.Items.Add(_menuFeishu);
+            _chat = new FeishuChat();
+            trayMenu.Items.Add("飞书私聊…", null, delegate { _chat.Show(); _chat.Activate(); });
             trayMenu.Items.Add(new ToolStripSeparator());
             ToolStripMenuItem exitItem = new ToolStripMenuItem("退出");
             exitItem.Click += delegate { ExitApplication(); };
@@ -542,6 +545,7 @@ namespace CodexQuotaMonitor
             if (disposing)
             {
                 Application.Idle -= RefreshOnStartup;
+                if (_chat != null) _chat.Dispose();
                 _refreshTimer.Dispose();
                 _notifyIcon.Visible = false;
                 _notifyIcon.ContextMenuStrip.Dispose();

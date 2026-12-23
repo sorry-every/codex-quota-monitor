@@ -67,6 +67,19 @@ class Notifications(unittest.TestCase):
         with patch('sys.stdin', io.StringIO(json.dumps(self.data))):
             self.assertEqual(monitor.notification_main(['--save-settings']), 0)
 
+    @patch('urllib.request.urlopen')
+    def test_session_title_and_keyword_fallback(self, post):
+        index = self.config.parent / 'session_index.jsonl'
+        index.write_text('{"id":"a","thread_name":"旧名"}\n{"id":"a","thread_name":"新会话"}\n'
+                         '{"id":"other","thread_name":"不同会话"}\n{"id":"a"')
+        self.assertEqual(monitor.session_title(self.event), '【新会话】')
+        post.return_value.__enter__.return_value.read.side_effect = [b'{"code":19024}', b'{"code":0}']
+        self.assertEqual(monitor.dispatch(json.dumps(self.event), False), 0)
+        headers = [json.loads(c.args[0].data)['card']['header'] for c in post.call_args_list]
+        self.assertEqual([h['title']['content'] for h in headers], ['【新会话】']*2)
+        self.assertNotIn('subtitle', headers[0])
+        self.assertEqual(headers[1]['subtitle']['content'], '【Codex】')
+
     def test_permissions_and_upgrade(self):
         for file in [self.settings, self.chain, self.config, *self.config.parent.glob('config.toml.bak-*')]:
             self.assertEqual(stat.S_IMODE(file.stat().st_mode), 0o600)

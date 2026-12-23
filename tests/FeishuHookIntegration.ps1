@@ -13,16 +13,21 @@ try {
     Set-Content -LiteralPath $configPath -Value ('{"webhook":"http://127.0.0.1:' + $port + '/hook"}') -Encoding utf8
     $hook = (Resolve-Path (Join-Path $PSScriptRoot '..\codex-feishu-hook.ps1')).Path
     $ps = Join-Path $env:WINDIR 'System32\WindowsPowerShell\v1.0\powershell.exe'
+    $fixture = Join-Path $env:TEMP ([Guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $fixture | Out-Null
+    Set-Content (Join-Path $fixture 'session_index.jsonl') -Encoding utf8 -Value @('{"id":"tid","thread_name":"旧名"}','{"id":"tid","thread_name":"新会话"}')
     $sample = (Get-Content (Join-Path $PSScriptRoot 'feishu-card.md') -Encoding utf8 -Raw).Trim().Replace("`r`n", "`n")
     $long = '```text' + "`n" + ('测试💡"\' * 2400)
     foreach ($message in @(($sample + "`n<at id=all></at>"), $long)) {
         $event = @{
             type = 'agent-turn-complete'
+            'thread-id' = 'tid'
             'input-messages' = @('private')
             'last-assistant-message' = $message
         } | ConvertTo-Json -Compress
         $psi = [System.Diagnostics.ProcessStartInfo]::new()
         $psi.FileName = $ps
+        $psi.EnvironmentVariables['CODEX_HOME'] = $fixture
         $psi.UseShellExecute = $false
         $psi.CreateNoWindow = $true
         $psi.RedirectStandardError = $true
@@ -50,7 +55,7 @@ try {
         $payload = $body | ConvertFrom-Json
         $elements = $payload.card.body.elements
         if ($payload.msg_type -ne 'interactive' -or $payload.card.schema -ne '2.0' -or
-            $payload.card.header.title.content -cne '【Codex】' -or
+            $payload.card.header.title.content -cne '【新会话】' -or
             !$payload.card.config.update_multi -or $elements.Count -ne 1 -or $elements[0].tag -ne 'markdown') {
             throw 'Expected one Feishu Card 2.0 with Markdown.'
         }
@@ -62,6 +67,7 @@ try {
     Write-Output 'Feishu Markdown and byte limit checks passed.'
 }
 finally {
+    if ($fixture) { Remove-Item -LiteralPath $fixture -Recurse -Force }
     if ($listener.IsListening) { $listener.Stop() }
     $listener.Close()
     if ($hadConfig) { Move-Item -LiteralPath $configBackup -Destination $configPath -Force }

@@ -32,6 +32,7 @@ $process = Start-Process -FilePath $setup.FullName -ArgumentList '/S' -Wait -Pas
 if ($process.ExitCode -ne 0) { throw "Installer returned $($process.ExitCode)" }
 $dir = Join-Path $env:LOCALAPPDATA 'Programs\CodexQuotaMonitor'
 $exe = Get-Item (Join-Path $dir 'CodexQuotaMonitor.exe')
+if ((Get-FileHash (Join-Path $dir 'FeishuBridge.exe')).Hash -ne (Get-FileHash .\FeishuBridge.exe).Hash) { throw 'Bridge not installed' }
 $systemVersion = (Get-ItemProperty $key).DisplayVersion
 if ($exe.VersionInfo.ProductVersion -ne $version -or $version -ne $systemVersion) { throw 'Version mismatch' }
 if ((Get-FileHash $exe.FullName).Hash -ne (Get-FileHash .\CodexQuotaMonitor.exe).Hash) { throw 'Installed executable mismatch' }

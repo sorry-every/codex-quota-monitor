@@ -7,6 +7,13 @@ mkdir -p "$BUILD/Contents/MacOS" "$BUILD/Contents/Resources" "$HOME/Applications
 clang -arch x86_64 -arch arm64 -fobjc-arc -framework Cocoa "$ROOT/Monitor.m" -o "$BUILD/Contents/MacOS/CodexQuotaMonitor"
 cp "$ROOT/codex_quota_monitor.py" "$BUILD/Contents/Resources/"
 cp "$ROOT/Info.plist" "$BUILD/Contents/Info.plist"
+(
+  cd "$ROOT/../bridge"
+  for arch in amd64 arm64; do
+    CGO_ENABLED=0 GOOS=darwin GOARCH="$arch" go build -mod=readonly -trimpath -ldflags="-s -w" -o "$ROOT/build/bridge-$arch" .
+  done
+  lipo -create "$ROOT/build/bridge-amd64" "$ROOT/build/bridge-arm64" -output "$BUILD/Contents/MacOS/FeishuBridge"
+)
 codesign --force --deep --sign - "$BUILD"
 if [[ "${1:-}" == "--dmg" ]]; then
     VERSION=$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$BUILD/Contents/Info.plist")

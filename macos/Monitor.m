@@ -11,6 +11,13 @@ static NSInteger periodIndex(NSDictionary *window) {
 @property NSWindow *window;
 @property NSWindow *settings;
 @property NSWindow *feishuSettings;
+@property NSWindow *bridgeWindow;
+@property NSTask *bridgeProcess;
+@property NSPipe *bridgeInput;
+@property NSTextField *bridgeID,*bridgeProject,*bridgeStatus;
+@property NSSecureTextField *bridgeKey;
+@property NSButton *bridgeWrite;
+@property NSString *bridgeMessage;
 @property NSTextField *account, *value, *detail, *status, *base, *endpoint, *path, *unit, *userID, *feishuStatus;
 @property NSSecureTextField *secret;
 @property NSSecureTextField *webhook;
@@ -81,6 +88,8 @@ static NSInteger periodIndex(NSDictionary *window) {
     [menu addItem:self.accountAnchor];
     NSMenuItem *refresh = [[NSMenuItem alloc] initWithTitle:@"立即刷新" action:@selector(refresh:) keyEquivalent:@"r"]; refresh.target=self; [menu addItem:refresh];
     NSMenuItem *settings = [[NSMenuItem alloc] initWithTitle:@"中转余额设置" action:@selector(showSettings:) keyEquivalent:@""]; settings.target=self; [menu addItem:settings];
+    NSMenuItem *chat = [[NSMenuItem alloc] initWithTitle:@"飞书私聊…" action:@selector(showBridge:) keyEquivalent:@""]; chat.target=self; [menu addItem:chat];
+    if ([NSUserDefaults.standardUserDefaults boolForKey:@"bridgeEnabled"]) [self startBridge];
     NSMenuItem *quit = [[NSMenuItem alloc] initWithTitle:@"退出" action:@selector(terminate:) keyEquivalent:@"q"]; quit.target=NSApp; [menu addItem:quit]; self.item.menu=menu;
     [self buildWindow]; [self show:nil]; [self refresh:nil];
     [NSTimer scheduledTimerWithTimeInterval:60 target:self selector:@selector(refresh:) userInfo:nil repeats:YES];
@@ -206,6 +215,7 @@ static NSInteger periodIndex(NSDictionary *window) {
     NSUserDefaults *d=NSUserDefaults.standardUserDefaults; [d setBool:self.enabled.state==NSControlStateValueOn forKey:@"enabled"]; [d setInteger:self.mode.indexOfSelectedItem forKey:@"mode"];
     [d setObject:self.base.stringValue forKey:@"base"]; [d setObject:self.userID.stringValue forKey:@"userID"]; [d setObject:self.endpoint.stringValue forKey:@"endpoint"]; [d setObject:self.path.stringValue forKey:@"path"]; [d setObject:self.unit.stringValue forKey:@"unit"]; [self.settings close]; [self refresh:nil];
 }
+#include "FeishuBridge.inc"
 - (void)updateFeishuStatus {
     NSDictionary *last=[self readSettings:@"notify-status.json"];
     NSString *info=last[@"message"];

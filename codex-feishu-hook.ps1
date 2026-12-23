@@ -20,14 +20,42 @@ function Write-HookLog {
     }
 }
 
+if ($env:CODEX_QUOTA_DISPATCHING -eq '1') { exit 0 }
+
+function Get-SessionTitle {
+    param($EventData)
+    $name = [string]$EventData.'thread-name'
+    if (!$name) { $name = [string]$EventData.thread_name }
+    $id = [string]$EventData.'thread-id'
+    if (!$id) { $id = [string]$EventData.thread_id }
+    if (!$name -and $id) {
+        $root = $env:CODEX_HOME
+        if (!$root) { $root = Join-Path $env:USERPROFILE '.codex' }
+        try {
+            foreach ($line in [IO.File]::ReadLines((Join-Path $root 'session_index.jsonl'))) {
+                if (!$line.Contains($id)) { continue }
+                try { $row = $line | ConvertFrom-Json } catch { continue }
+                if ($row.id -ceq $id) { $name = [string]$row.thread_name }
+            }
+        } catch {}
+    }
+    $name = ($name -replace '\s+', ' ').Trim()
+    if (!$name) { return '【Codex】' }
+    $chars = [Globalization.StringInfo]::new($name)
+    if ($chars.LengthInTextElements -gt 80) { $name = $chars.SubstringByTextElements(0,79) + '…' }
+    return "【$name】"
+}
+
 function ConvertTo-CardJson {
     param([string]$Text)
+    $header = @{ template = 'blue'; title = @{ tag = 'plain_text'; content = $script:cardTitle } }
+    if ($script:keyword) { $header.subtitle = @{ tag = 'plain_text'; content = '【Codex】' } }
     @{
         msg_type = 'interactive'
         card = @{
             schema = '2.0'
             config = @{ update_multi = $true }
-            header = @{ template = 'blue'; title = @{ tag = 'plain_text'; content = '【Codex】' } }
+            header = $header
             body = @{ elements = @(@{ tag = 'markdown'; content = $Text }) }
         }
     } | ConvertTo-Json -Depth 10 -Compress
@@ -102,17 +130,21 @@ try {
         $lastMessage = "Codex 本次任务已结束。"
     }
 
-    $payload = New-CardPayload $lastMessage
-    $body = [System.Text.Encoding]::UTF8.GetBytes($payload)
-    $response = Invoke-RestMethod `
-        -Uri $webhook `
-        -Method POST `
-        -ContentType "application/json; charset=utf-8" `
-        -Body $body `
-        -TimeoutSec 10
+    $script:cardTitle = Get-SessionTitle $event
+    foreach ($script:keyword in @($false, $true)) {
+        $payload = New-CardPayload $lastMessage
+        $body = [System.Text.Encoding]::UTF8.GetBytes($payload)
+        $response = Invoke-RestMethod `
+            -Uri $webhook `
+            -Method POST `
+            -ContentType "application/json; charset=utf-8" `
+            -Body $body `
+            -TimeoutSec 10
 
-    $code = $response.code
-    if ($null -eq $code) { $code = $response.StatusCode }
+        $code = $response.code
+        if ($null -eq $code) { $code = $response.StatusCode }
+        if ([string]$code -ne '19024' -or $script:cardTitle -eq '【Codex】') { break }
+    }
     if ([string]$code -ne '0') {
         if ([string]$code -match '^\d{1,10}$') { Write-HookLog "Feishu error code $code." }
         throw 'Feishu did not confirm delivery.'

@@ -34,10 +34,16 @@ if (Test-Path -LiteralPath $hook) {
     /reference:System.Web.Extensions.dll `
     /reference:System.Security.dll `
     /out:$output `
-    $source (Join-Path $projectRoot "CCSwitch.cs")
+    $source (Join-Path $projectRoot "CCSwitch.cs") (Join-Path $projectRoot "FeishuChat.cs")
 
 if ($LASTEXITCODE -ne 0) {
     throw "Build failed with exit code $LASTEXITCODE."
 }
 
+Push-Location (Join-Path $projectRoot 'bridge')
+try {
+    $env:CGO_ENABLED = '0'
+    & go build -mod=readonly -trimpath -ldflags '-s -w' -o (Join-Path $projectRoot 'FeishuBridge.exe') .
+    if ($LASTEXITCODE -ne 0) { throw 'Bridge build failed.' }
+} finally { Pop-Location }
 Write-Output $output

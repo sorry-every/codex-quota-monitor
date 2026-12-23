@@ -5,7 +5,7 @@
 <key>CFBundleIdentifier</key><string>com.sorry-every.codex-quota-monitor</string>
 <key>CFBundleName</key><string>Codex Quota Monitor</string>
 <key>CFBundlePackageType</key><string>APPL</string>
-<key>CFBundleShortVersionString</key><string>0.1.7</string>
-<key>CFBundleVersion</key><string>0.1.7</string>
+<key>CFBundleShortVersionString</key><string>0.1.8</string>
+<key>CFBundleVersion</key><string>0.1.8</string>
 <key>LSUIElement</key><true/>
 </dict></plist>
