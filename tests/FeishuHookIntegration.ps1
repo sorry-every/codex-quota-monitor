@@ -50,6 +50,7 @@ try {
         $payload = $body | ConvertFrom-Json
         $elements = $payload.card.body.elements
         if ($payload.msg_type -ne 'interactive' -or $payload.card.schema -ne '2.0' -or
+            $payload.card.header.title.content -cne '【Codex】' -or
             !$payload.card.config.update_multi -or $elements.Count -ne 1 -or $elements[0].tag -ne 'markdown') {
             throw 'Expected one Feishu Card 2.0 with Markdown.'
         }

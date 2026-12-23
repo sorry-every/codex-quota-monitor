@@ -27,6 +27,7 @@ function ConvertTo-CardJson {
         card = @{
             schema = '2.0'
             config = @{ update_multi = $true }
+            header = @{ template = 'blue'; title = @{ tag = 'plain_text'; content = '【Codex】' } }
             body = @{ elements = @(@{ tag = 'markdown'; content = $Text }) }
         }
     } | ConvertTo-Json -Depth 10 -Compress

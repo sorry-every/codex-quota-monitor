@@ -41,6 +41,7 @@ class Notifications(unittest.TestCase):
         self.assertNotIn('content', payload)
         self.assertEqual(payload['card']['schema'], '2.0')
         self.assertTrue(payload['card']['config']['update_multi'])
+        self.assertEqual(payload['card']['header']['title']['content'], '【Codex】')
         element, = payload['card']['body']['elements']
         self.assertEqual(element['tag'], 'markdown')
         return element['content']

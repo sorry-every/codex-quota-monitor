@@ -430,6 +430,7 @@ def card_payload(message):
 
     def encode(text):
         card = {'schema': '2.0', 'config': {'update_multi': True},
+                'header': {'template': 'blue', 'title': {'tag': 'plain_text', 'content': '【Codex】'}},
                 'body': {'elements': [{'tag': 'markdown', 'content': text}]}}
         return json.dumps({'msg_type': 'interactive', 'card': card}, ensure_ascii=False,
                           separators=(',', ':')).encode()
@@ -463,6 +464,8 @@ def send_feishu(event, settings, timeout=10):
     result = json.loads(body)
     code = result.get('code', result.get('StatusCode')) if isinstance(result, dict) else None
     if str(code) != '0':
+        if str(code) == '19024':
+            raise NotificationError('飞书关键词不匹配（19024）。请确认机器人允许标题【Codex】。')
         if str(code).isdigit():
             raise NotificationError('飞书拒绝了消息，错误码 ' + str(code)[:10] + '。请检查机器人安全设置。')
         raise NotificationError('飞书未返回成功确认。')
