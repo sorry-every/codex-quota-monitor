@@ -190,6 +190,126 @@ def read_json(path, default):
         return default
 
 
+def cc_sessions(directory, wanted):
+    """Limit lookups to Codex sessions matching an authorization-center account."""
+    import sqlite3
+    from contextlib import closing
+    sessions = {}
+    if not wanted:
+        return sessions
+
+    def add(tokens):
+        if not isinstance(tokens, dict):
+            return
+        account, access = tokens.get('account_id'), tokens.get('access_token')
+        if isinstance(account, str) and account in wanted and isinstance(access, str) and access:
+            sessions.setdefault(account, access)
+
+    stash = read_json(directory / 'codex-login-stash.json', {})
+    logins = stash.get('logins') if isinstance(stash, dict) else None
+    if isinstance(logins, dict):
+        for login in logins.values():
+            if isinstance(login, dict):
+                add(login.get('tokens'))
+    db = directory / 'cc-switch.db'
+    if wanted.difference(sessions) and db.is_file():
+        try:
+            with closing(sqlite3.connect(db.as_uri() + '?mode=ro', uri=True, timeout=1)) as conn:
+                for (raw,) in conn.execute("SELECT settings_config FROM providers WHERE app_type='codex'"):
+                    try:
+                        config = json.loads(raw)
+                    except (TypeError, ValueError):
+                        continue
+                    auth = config.get('auth') if isinstance(config, dict) else None
+                    if isinstance(auth, dict):
+                        add(auth.get('tokens'))
+        except sqlite3.Error:
+            # The login stash remains usable when the provider database is unavailable.
+            pass
+    return sessions
+
+
+class NoQuotaRedirect(urllib.request.HTTPRedirectHandler):
+    def redirect_request(self, *args):
+        return None
+
+
+def cc_usage(account, access):
+    request = urllib.request.Request('https://chatgpt.com/backend-api/wham/usage', headers={
+        'Authorization': 'Bearer ' + access, 'ChatGPT-Account-Id': account,
+        'User-Agent': 'codex-cli', 'Accept': 'application/json',
+    })
+    with urllib.request.build_opener(NoQuotaRedirect).open(request, timeout=7) as response:
+        data = json.loads(response.read(1048576))
+    limits = data.get('rate_limit') or {}
+    bucket = {}
+    for key in ('primary', 'secondary'):
+        raw = limits.get(key + '_window')
+        if isinstance(raw, dict):
+            bucket[key] = {'windowDurationMins': (raw.get('limit_window_seconds') or 0) // 60,
+                           'usedPercent': raw.get('used_percent'), 'resetsAt': raw.get('reset_at')}
+    return {'plan': data.get('plan_type') or '', 'windows': quota_windows(bucket)}
+
+
+def cc_accounts(active, directory=None):
+    from collections import Counter
+    from concurrent.futures import ThreadPoolExecutor
+    from pathlib import Path
+    directory = directory or Path.home() / '.cc-switch'
+    source = directory / 'codex_oauth_auth.json'
+    if not source.is_file():
+        return {'accounts': [], 'message': '未找到 CC Switch 的 ChatGPT 授权记录'}
+    store = read_json(source, None)
+    if not isinstance(store, dict) or not isinstance(store.get('accounts'), dict):
+        return {'accounts': [], 'message': '无法读取 CC Switch 授权记录'}
+    accounts = [(key, a) for key, a in store['accounts'].items() if isinstance(a, dict)]
+    if not accounts:
+        return {'accounts': [], 'message': '授权中心暂无 ChatGPT 账号'}
+
+    def field_text(record, name):
+        value = record.get(name)
+        return value.strip() if isinstance(value, str) else ''
+
+    ids = Counter(field_text(a, 'chatgpt_account_id') for _, a in accounts)
+    emails = Counter(field_text(a, 'email').casefold() for _, a in accounts)
+    current = field_text(active, 'email').casefold() if active.get('windows') else ''
+    rows = []
+    for key, account in accounts:
+        email = field_text(account, 'email')
+        account_id = field_text(account, 'chatgpt_account_id')
+        match = bool(current and current == email.casefold() and emails[current] == 1)
+        row = {'email': email or '未提供邮箱', 'current': match,
+               'default': key == store.get('default_account_id')}
+        if match:
+            row.update(plan=active.get('plan', ''), windows=active['windows'])
+        rows.append((row, account_id))
+
+    wanted = {aid for row, aid in rows if not row['current'] and aid and ids[aid] == 1}
+    sessions = cc_sessions(directory, wanted)
+
+    def populate(entry):
+        row, aid = entry
+        if row['current']:
+            return row
+        if aid not in sessions:
+            row['error'] = '暂无可用登录状态，请在 CC Switch 中查看'
+            return row
+        try:
+            row.update(cc_usage(aid, sessions[aid]))
+        except urllib.error.HTTPError as exc:
+            row['error'] = ('登录状态不可用，请在 CC Switch 中检查' if exc.code in (401, 403)
+                            else '额度查询失败 · HTTP ' + str(exc.code))
+        except (OSError, urllib.error.URLError):
+            row['error'] = '网络异常，暂时无法查询'
+        except (ValueError, TypeError, AttributeError, RuntimeError, OverflowError):
+            row['error'] = '未返回可用额度'
+        return row
+
+    rows.sort(key=lambda pair: (not pair[0]['current'], not pair[0]['default'], pair[0]['email']))
+    with ThreadPoolExecutor(max_workers=3) as pool:
+        return {'accounts': list(pool.map(populate, rows))}
+
+
 def atomic_write(path, data, mode=0o600):
     fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path))
     try:
@@ -402,6 +522,12 @@ def notification_main(args):
 
 
 if __name__ == '__main__':
+    if sys.argv[1:] == ['--cc-accounts']:
+        try:
+            print(json.dumps(cc_accounts(json.load(sys.stdin)), ensure_ascii=False))
+        except Exception:
+            print(json.dumps({'accounts': [], 'message': 'CC Switch 账号暂不可用'}))
+        sys.exit(0)
     if len(sys.argv) > 1:
         try:
             sys.exit(notification_main(sys.argv[1:]))

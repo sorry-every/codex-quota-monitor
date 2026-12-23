@@ -19,6 +19,9 @@ static NSInteger periodIndex(NSDictionary *window) {
 @property NSMenuItem *menuDetail;
 @property NSArray<NSMenuItem *> *quotaItems;
 @property NSArray<NSDictionary *> *quotaWindows;
+@property NSMenuItem *accountAnchor;
+@property NSArray<NSMenuItem *> *accountRows;
+@property NSUInteger accountGeneration;
 @property BOOL busy;
 @end
 @implementation Monitor
@@ -74,7 +77,8 @@ static NSInteger periodIndex(NSDictionary *window) {
         row.hidden = YES;
         [menu addItem:row];
     }
-    [menu addItem:[NSMenuItem separatorItem]];
+    self.accountAnchor = NSMenuItem.separatorItem;
+    [menu addItem:self.accountAnchor];
     NSMenuItem *refresh = [[NSMenuItem alloc] initWithTitle:@"立即刷新" action:@selector(refresh:) keyEquivalent:@"r"]; refresh.target=self; [menu addItem:refresh];
     NSMenuItem *settings = [[NSMenuItem alloc] initWithTitle:@"中转余额设置" action:@selector(showSettings:) keyEquivalent:@""]; settings.target=self; [menu addItem:settings];
     NSMenuItem *quit = [[NSMenuItem alloc] initWithTitle:@"退出" action:@selector(terminate:) keyEquivalent:@"q"]; quit.target=NSApp; [menu addItem:quit]; self.item.menu=menu;
@@ -90,10 +94,15 @@ static NSInteger periodIndex(NSDictionary *window) {
     self.value=[self label:@"--" frame:NSMakeRect(25,240,390,80) size:52]; self.value.alignment=NSTextAlignmentCenter; self.value.font=[NSFont boldSystemFontOfSize:52]; [view addSubview:self.value];
     self.detail=[self label:@"正在同步" frame:NSMakeRect(25,205,390,24) size:15]; self.detail.alignment=NSTextAlignmentCenter; [view addSubview:self.detail];
     self.status=[self label:@"" frame:NSMakeRect(25,135,390,55) size:12]; self.status.alignment=NSTextAlignmentCenter; self.status.lineBreakMode=NSLineBreakByWordWrapping; self.status.maximumNumberOfLines=3; [view addSubview:self.status];
-    [view addSubview:[self button:@"立即刷新" action:@selector(refresh:) frame:NSMakeRect(20,75,82,32)]];
-    [view addSubview:[self button:@"中转余额" action:@selector(showSettings:) frame:NSMakeRect(110,75,86,32)]];
-    [view addSubview:[self button:@"飞书通知" action:@selector(showFeishuSettings:) frame:NSMakeRect(204,75,82,32)]];
-    self.period=[[NSPopUpButton alloc] initWithFrame:NSMakeRect(294,75,128,32) pullsDown:NO]; [self.period addItemsWithTitles:@[@"自动选择额度",@"5 小时额度",@"每周额度"]]; self.period.autoenablesItems=NO; self.period.target=self; self.period.action=@selector(periodChanged:); [self.period selectItemAtIndex:[[NSUserDefaults standardUserDefaults] integerForKey:@"period"]]; [view addSubview:self.period];
+    [view addSubview:[self button:@"立即刷新" action:@selector(refresh:) frame:NSMakeRect(20,94,82,32)]];
+    [view addSubview:[self button:@"中转余额" action:@selector(showSettings:) frame:NSMakeRect(110,94,86,32)]];
+    [view addSubview:[self button:@"飞书通知" action:@selector(showFeishuSettings:) frame:NSMakeRect(204,94,82,32)]];
+    self.period=[[NSPopUpButton alloc] initWithFrame:NSMakeRect(294,94,128,32) pullsDown:NO]; [self.period addItemsWithTitles:@[@"自动选择额度",@"5 小时额度",@"每周额度"]]; self.period.autoenablesItems=NO; self.period.target=self; self.period.action=@selector(periodChanged:); [self.period selectItemAtIndex:[[NSUserDefaults standardUserDefaults] integerForKey:@"period"]]; [view addSubview:self.period];
+    NSButton *accounts = [NSButton checkboxWithTitle:@"在菜单栏显示 CC Switch 授权中心的 ChatGPT 账号" target:self action:@selector(toggleAccounts:)];
+    accounts.frame = NSMakeRect(24,58,394,24);
+    accounts.toolTip = @"向 ChatGPT 查询已授权账号的额度。不会切换账号或修改 CC Switch。";
+    accounts.state = [NSUserDefaults.standardUserDefaults boolForKey:@"showCCSwitchAccounts"];
+    [view addSubview:accounts];
     [view addSubview:[self label:@"每 60 秒自动刷新 · 关闭窗口后继续在菜单栏运行" frame:NSMakeRect(25,25,390,22) size:12]];
 }
 - (BOOL)windowShouldClose:(NSWindow *)sender { [sender orderOut:nil]; return NO; }
@@ -252,6 +261,127 @@ static NSInteger periodIndex(NSDictionary *window) {
         });
     });
 }
+- (NSMenuItem *)accountRow:(NSDictionary *)account {
+    NSArray *windows = [account[@"windows"] sortedArrayUsingComparator:^NSComparisonResult(NSDictionary *a, NSDictionary *b) {
+        return [a[@"minutes"] compare:b[@"minutes"]];
+    }];
+    CGFloat height = 34 + 21 * MAX(1, windows.count);
+    NSView *view = [[NSView alloc] initWithFrame:NSMakeRect(0, 0, 366, height)];
+    NSMutableArray *badges = [NSMutableArray array];
+    if ([account[@"plan"] length]) [badges addObject:[account[@"plan"] capitalizedString]];
+    if ([account[@"current"] boolValue]) [badges addObject:@"当前"];
+    if ([account[@"default"] boolValue]) [badges addObject:@"默认"];
+    NSString *caption = [badges componentsJoinedByString:@" · "];
+    NSTextField *badge = [self label:caption frame:NSMakeRect(226,height-25,122,18) size:11];
+    badge.textColor = [account[@"current"] boolValue] ? NSColor.controlAccentColor : NSColor.secondaryLabelColor;
+    badge.alignment = NSTextAlignmentRight;
+    [view addSubview:badge];
+    CGFloat badgeWidth = MIN(122, ceil(badge.intrinsicContentSize.width));
+    NSTextField *email = [self label:account[@"email"] frame:NSMakeRect(20,height-25,320-badgeWidth,19) size:13];
+    email.font = [NSFont systemFontOfSize:13 weight:NSFontWeightSemibold];
+    email.lineBreakMode = NSLineBreakByTruncatingMiddle;
+    email.toolTip = account[@"email"];
+    [view addSubview:email];
+
+    NSMutableArray *summary = [NSMutableArray arrayWithObjects:account[@"email"], caption, nil];
+    CGFloat y = height-47;
+    for (NSDictionary *window in windows) {
+        NSString *name = window[@"window"];
+        NSString *percent = [NSString stringWithFormat:@"%@%%", window[@"remaining"]];
+        NSString *date = window[@"reset"];
+        if (date.length == 16) date = [date substringFromIndex:5];
+        NSString *reset = [@"重置 " stringByAppendingString:date];
+        [view addSubview:[self label:name frame:NSMakeRect(20,y,54,18) size:12]];
+        NSProgressIndicator *bar = [[NSProgressIndicator alloc] initWithFrame:NSMakeRect(78,y+3,88,12)];
+        bar.style = NSProgressIndicatorStyleBar;
+        bar.controlSize = NSControlSizeSmall;
+        bar.indeterminate = NO;
+        bar.maxValue = 100;
+        bar.doubleValue = [window[@"remaining"] doubleValue];
+        [view addSubview:bar];
+        NSTextField *value = [self label:percent frame:NSMakeRect(169,y,44,18) size:12];
+        value.font = [NSFont monospacedDigitSystemFontOfSize:12 weight:NSFontWeightMedium];
+        value.alignment = NSTextAlignmentRight;
+        [view addSubview:value];
+        NSTextField *time = [self label:reset frame:NSMakeRect(217,y,131,18) size:12];
+        time.alignment = NSTextAlignmentRight;
+        time.textColor = NSColor.secondaryLabelColor;
+        [view addSubview:time];
+        [summary addObject:[NSString stringWithFormat:@"%@ %@ %@", name, percent, reset]];
+        y -= 21;
+    }
+    if (!windows.count) {
+        NSString *message = account[@"error"] ?: @"暂无可用额度";
+        NSTextField *status = [self label:message frame:NSMakeRect(20,y,328,18) size:12];
+        status.textColor = NSColor.secondaryLabelColor;
+        [view addSubview:status];
+        [summary addObject:message];
+    }
+    NSMenuItem *row = [[NSMenuItem alloc] initWithTitle:[summary componentsJoinedByString:@"  "] action:NULL keyEquivalent:@""];
+    row.view = view;
+    row.accessibilityLabel = row.title;
+    return row;
+}
+
+- (void)renderAccounts:(NSDictionary *)result {
+    NSMenu *menu = self.accountAnchor.menu;
+    for (NSMenuItem *row in self.accountRows) [menu removeItem:row];
+    self.accountRows = nil;
+    if (!result) return;
+
+    NSArray *accounts = result[@"accounts"];
+    NSMutableArray *rows = [NSMutableArray arrayWithObject:NSMenuItem.separatorItem];
+    NSString *title = accounts.count ? [NSString stringWithFormat:@"CC Switch · ChatGPT  (%lu)", (unsigned long)accounts.count] : result[@"message"];
+    [rows addObject:[[NSMenuItem alloc] initWithTitle:title action:NULL keyEquivalent:@""]];
+    for (NSDictionary *account in accounts) [rows addObject:[self accountRow:account]];
+    NSInteger index = [menu indexOfItem:self.accountAnchor];
+    for (NSMenuItem *row in rows) [menu insertItem:row atIndex:index++];
+    self.accountRows = rows;
+}
+
+- (void)toggleAccounts:(NSButton *)sender {
+    BOOL enabled = sender.state == NSControlStateValueOn;
+    [NSUserDefaults.standardUserDefaults setBool:enabled forKey:@"showCCSwitchAccounts"];
+    if (enabled) {
+        [self renderAccounts:@{@"message":@"正在读取 CC Switch 账号…"}];
+        [self refresh:nil];
+    } else {
+        self.accountGeneration++;
+        [self renderAccounts:nil];
+    }
+}
+
+- (void)refreshAccounts:(NSDictionary *)active {
+    if (![NSUserDefaults.standardUserDefaults boolForKey:@"showCCSwitchAccounts"]) return;
+    NSUInteger generation = ++self.accountGeneration;
+    if (!self.accountRows.count) [self renderAccounts:@{@"message":@"正在读取 CC Switch 账号…"}];
+    // Only the current account's display data goes to the separate CC Switch reader.
+    NSDictionary *snapshot = active[@"windows"] ? @{@"email":active[@"email"], @"plan":active[@"plan"], @"windows":active[@"windows"]} : @{};
+    NSData *input = [NSJSONSerialization dataWithJSONObject:snapshot options:0 error:NULL];
+    NSString *script = [self hookScriptPath];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0), ^{
+        NSTask *task = [NSTask new];
+        task.executableURL = [NSURL fileURLWithPath:@"/usr/bin/python3"];
+        task.arguments = @[script, @"--cc-accounts"];
+        NSPipe *source = [NSPipe pipe], *output = [NSPipe pipe];
+        task.standardInput = source;
+        task.standardOutput = output;
+        task.standardError = NSFileHandle.fileHandleWithNullDevice;
+        NSDictionary *result = nil;
+        if ([task launchAndReturnError:NULL]) {
+            [source.fileHandleForWriting writeData:input error:NULL];
+            [source.fileHandleForWriting closeFile];
+            NSData *data = [output.fileHandleForReading readDataToEndOfFile];
+            [task waitUntilExit];
+            result = [NSJSONSerialization JSONObjectWithData:data options:0 error:NULL];
+        }
+        dispatch_async(dispatch_get_main_queue(), ^{
+            if (generation == self.accountGeneration)
+                [self renderAccounts:result ?: @{@"message":@"CC Switch 账号暂不可用"}];
+        });
+    });
+}
+
 - (void)refresh:(id)sender {
     if (self.busy) return; self.busy=YES; self.status.stringValue=@"正在刷新…";
     NSUserDefaults *d=NSUserDefaults.standardUserDefaults; NSArray *modes=@[@"auto",@"token",@"sub2api",@"newapi",@"custom"];
@@ -279,6 +409,7 @@ static NSInteger periodIndex(NSDictionary *window) {
                 self.status.stringValue=[@"更新于 " stringByAppendingString:[NSDateFormatter localizedStringFromDate:NSDate.date dateStyle:NSDateFormatterNoStyle timeStyle:NSDateFormatterMediumStyle]];
             }
             self.busy=NO;
+            [self refreshAccounts:result];
         });
     });
 }
