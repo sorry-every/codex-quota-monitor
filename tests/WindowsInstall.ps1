@@ -8,6 +8,10 @@ $key = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\CodexQuotaMoni
 if (Get-Process -Name CodexQuotaMonitor -ErrorAction SilentlyContinue) { throw 'Unexpected running instance' }
 & .\previous\build.ps1
 Copy-Item .\previous\installer\install.ps1, .\previous\installer\uninstall.ps1 .\previous
+# Model an existing user with auto-start enabled. The legacy installer expects a Run entry.
+$runKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
+$entry = '"{0}\Programs\CodexQuotaMonitor\CodexQuotaMonitor.exe" --startup' -f $env:LOCALAPPDATA
+New-ItemProperty -Path $runKey -Name CodexQuotaMonitor -PropertyType String -Value $entry -Force | Out-Null
 & .\previous\install.ps1
 if ((Get-ItemProperty $key).DisplayVersion -ne '0.3.14') { throw 'Previous version not installed' }
 $previous = Get-Process -Name CodexQuotaMonitor
@@ -35,7 +39,8 @@ try {
     $app.Refresh()
     if ($app.HasExited -or !$app.MainWindowHandle.ToInt64()) { throw 'Main window did not start' }
     if ((Get-FileHash $settings).Hash -ne $settingsHash) { throw 'Upgrade modified old settings' }
-    Write-Output "Upgrade from 0.3.14 preserved settings."
+    if ((Get-ItemProperty $runKey).CodexQuotaMonitor -ne $entry) { throw 'Startup command changed' }
+    Write-Output "Upgrade from 0.3.14 preserved settings and auto-start."
     Write-Output "Setup=$version, installed=$($exe.VersionInfo.ProductVersion), registry=$systemVersion, main window started."
 } finally {
     if (-not $app.HasExited) { Stop-Process -Id $app.Id -Force }
