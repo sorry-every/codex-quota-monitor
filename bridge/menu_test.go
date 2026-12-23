@@ -30,3 +30,12 @@ func TestSwitchNotice(t *testing.T) {
 		}
 	}
 }
+
+func TestFeishuTimestamp(t *testing.T) {
+	for raw, want := range map[string]int64{"1603977298": 1603977298000, "1603977298123": 1603977298123, "1603977298123456": 1603977298123, "1603977298123456789": 1603977298123} {
+		got, err := eventMillis(raw)
+		if err != nil || got != want {
+			t.Fatal(raw, got)
+		}
+	}
+}

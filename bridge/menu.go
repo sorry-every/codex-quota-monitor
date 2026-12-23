@@ -2,23 +2,51 @@ package main
 
 import (
 	"context"
+	"errors"
 	larkevent "github.com/larksuite/oapi-sdk-go/v3/event"
 	"github.com/larksuite/oapi-sdk-go/v3/event/dispatcher/callback"
 	app "github.com/larksuite/oapi-sdk-go/v3/service/application/v6"
 	"strconv"
 	"strings"
+	"time"
 )
 
 var actions = map[string]string{"sessions": "/会话", "quota": "/额度", "menu": "/", "current": "/当前", "history": "/历史", "new": "/新建", "stop": "/停止", "help": "/帮助", "next": "/下一页", "prev": "/上一页", "bind": "/绑定"}
 
+// Feishu sends card callbacks in microseconds and menu events in milliseconds.
+func eventMillis(raw string) (int64, error) {
+	n, err := strconv.ParseInt(raw, 10, 64)
+	if err != nil || n <= 0 {
+		return 0, errors.New("invalid timestamp")
+	}
+	switch len(raw) {
+	case 10:
+		return n * 1000, nil
+	case 13:
+		return n, nil
+	case 16:
+		return n / 1000, nil
+	case 19:
+		return n / 1000000, nil
+	default:
+		return 0, errors.New("unknown timestamp unit")
+	}
+}
 func (b *bridge) click(h *larkevent.EventHeader, user, key, target string) error {
 	cmd := actions[key]
 	if h == nil || h.AppID != b.AppID || h.EventID == "" || cmd == "" || user == "" || (key == "bind") != (target != "") {
-		return nil
+		return errors.New("invalid action")
 	}
-	ms, err := strconv.ParseInt(h.CreateTime, 10, 64)
-	if err != nil {
-		return nil
+	ms, err := eventMillis(h.CreateTime)
+	age := time.Since(time.UnixMilli(ms))
+	if err != nil || age > 5*time.Minute || age < -time.Minute {
+		return errors.New("expired action")
+	}
+	b.control.Lock()
+	authorized := user == b.state.Owner
+	b.control.Unlock()
+	if !authorized {
+		return errors.New("not paired")
 	}
 	return b.enqueue(message{id: h.EventID, user: user, text: cmd, target: target, created: ms})
 }
