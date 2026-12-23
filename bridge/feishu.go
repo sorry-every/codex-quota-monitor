@@ -93,7 +93,7 @@ func clip(s string, n int) string {
 	}
 	return s
 }
-func card(title, text string) string {
+func card(title, text string, buttons ...obj) string {
 	text = mention.ReplaceAllString(text, "&#60;$1")
 	if len(text) > 14000 {
 		for len(text) > 13900 {
@@ -103,17 +103,17 @@ func card(title, text string) string {
 	}
 	b, _ := json.Marshal(obj{"schema": "2.0", "config": obj{"update_multi": true},
 		"header": obj{"template": "blue", "title": obj{"tag": "plain_text", "content": clip(strings.Join(strings.Fields(title), " "), 80)}},
-		"body":   obj{"elements": []obj{{"tag": "markdown", "content": text}}}})
+		"body":   obj{"elements": append([]obj{{"tag": "markdown", "content": text}}, buttons...)}})
 	return string(b)
 }
 
 // All replies go to the bound user's private chat. No incoming chat ID is used.
-func (a *api) send(ctx context.Context, owner, id, title, text string) (string, error) {
+func (a *api) send(ctx context.Context, owner, id, title, text string, buttons ...obj) (string, error) {
 	tok, err := a.access(ctx)
 	if err != nil {
 		return "", err
 	}
-	content := card(title, text)
+	content := card(title, text, buttons...)
 	if id != "" {
 		_, err = a.call(ctx, "PATCH", "/im/v1/messages/"+url.PathEscape(id), obj{"content": content}, tok)
 		return id, err

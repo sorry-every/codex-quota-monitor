@@ -241,7 +241,21 @@ func (b *bridge) manage(s *server, op, q string) string {
 		return b.pageText()
 	}
 	var target thread
-	if i, err := strconv.Atoi(q); err == nil && op != "list" {
+	if op == "direct" {
+		rows, err := s.list(b.root())
+		if err != nil {
+			return "读取失败，请重试。"
+		}
+		for _, r := range rows {
+			if r.ID == q {
+				target = r
+				break
+			}
+		}
+		if target.ID == "" {
+			return "会话已失效，请重新打开会话列表。"
+		}
+	} else if i, err := strconv.Atoi(q); err == nil && op != "list" {
 		if i < 1 || i > len(b.choices) {
 			return "请先发送「会话列表」，再按序号选择。"
 		}

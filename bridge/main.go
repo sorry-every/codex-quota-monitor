@@ -33,8 +33,8 @@ type state struct {
 	Recent                                     []string
 }
 type message struct {
-	id, user, text, key, file, name string
-	created                         int64
+	id, user, text, key, file, name, target string
+	created                                 int64
 }
 type bridge struct {
 	config
@@ -227,9 +227,10 @@ func (b *bridge) run(ctx context.Context) {
 func (b *bridge) handle(ctx context.Context, m message) {
 	title := "飞书对话"
 	id := ""
+	var buttons []obj
 	send := func(text string) bool {
 		var err error
-		id, err = b.client.send(ctx, m.user, id, title, text)
+		id, err = b.client.send(ctx, m.user, id, title, text, buttons...)
 		if err != nil {
 			status("发送失败，请检查机器人消息权限和网络。")
 			return false
@@ -263,6 +264,13 @@ func (b *bridge) handle(ctx context.Context, m message) {
 	}
 	if !write {
 		switch {
+		case m.target != "":
+			op, q = "direct", m.target
+		case text == "/" || text == "／" || text == "/菜单":
+			title = "快捷操作"
+			buttons = menuButtons()
+			send("选择操作，或发送「搜索会话 关键词」。新建会话会切换当前绑定。")
+			return
 		case text == "/帮助" || text == "/help":
 			send(help)
 			return
@@ -314,7 +322,9 @@ func (b *bridge) handle(ctx context.Context, m message) {
 	}
 	if op != "" {
 		title = "会话管理"
-		send(b.manage(srv, op, q))
+		reply := b.manage(srv, op, q)
+		buttons = b.listButtons(reply)
+		send(reply)
 		return
 	}
 	tid := b.state.ThreadID
@@ -406,6 +416,9 @@ func (b *bridge) receive(_ context.Context, e *im.P2MessageReceiveV1) error {
 	if !ok {
 		return nil
 	}
+	return b.enqueue(m)
+}
+func (b *bridge) enqueue(m message) error {
 	b.control.Lock()
 	if b.state.Owner != "" && m.user != b.state.Owner {
 		b.control.Unlock()
@@ -460,7 +473,7 @@ func main() {
 		status("连接失败，请检查网络和自建应用凭据。")
 		return
 	}
-	handler := dispatcher.NewEventDispatcher("", "").OnP2MessageReceiveV1(b.receive)
+	handler := dispatcher.NewEventDispatcher("", "").OnP2MessageReceiveV1(b.receive).OnP2BotMenuV6(b.menuEvent).OnP2CardActionTrigger(b.callbackEvent)
 	conn := ws.NewClient(c.AppID, c.Secret, ws.WithLogger(silentLog{}), ws.WithEventHandler(handler), ws.WithOnReady(b.ready), ws.WithOnReconnected(b.ready), ws.WithOnReconnecting(func() { status("正在重新连接飞书…") }))
 	go b.run(ctx)
 	if conn.Start(ctx) != nil && ctx.Err() == nil {
