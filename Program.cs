@@ -627,7 +627,12 @@ namespace CodexQuotaMonitor
             catch (Exception) { notice = "暂时无法读取 CC Switch 账号"; }
             finally { _readingAccounts = false; }
             if (IsDisposed || !_menuAccounts.Checked) return;
-            if (generation != _accountGeneration) { RefreshAccountsAsync(); return; }
+            if (generation != _accountGeneration || !String.Equals(active == null ? null : active.Email,
+                _lastSnapshot == null ? null : _lastSnapshot.Email, StringComparison.OrdinalIgnoreCase))
+            {
+                RefreshAccountsAsync();
+                return;
+            }
             RenderAccounts(accounts, notice);
         }
 

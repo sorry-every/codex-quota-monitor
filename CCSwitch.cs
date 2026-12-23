@@ -168,6 +168,8 @@ namespace CodexQuotaMonitor
 
         internal static QuotaSnapshot Query(string id, string access)
         {
+            // The .NET Framework compiler defaults to legacy TLS when no relay has run.
+            ServicePointManager.SecurityProtocol = SecurityProtocolType.Tls12;
             var request = (HttpWebRequest)WebRequest.Create("https://chatgpt.com/backend-api/wham/usage");
             request.AllowAutoRedirect = false;
             request.Timeout = request.ReadWriteTimeout = 8000;
@@ -196,7 +198,10 @@ namespace CodexQuotaMonitor
                     { "resetsAt", Value(w, "reset_at") }
                 };
             }
-            return CodexDataService.SelectSnapshot(new QuotaSnapshot { Plan = Text(data, "plan_type"), Windows = windows }, "auto");
+            var result = CodexDataService.SelectSnapshot(new QuotaSnapshot { Plan = Text(data, "plan_type"), Windows = windows }, "auto");
+            // Validate both reset values on the worker before the UI renders them.
+            Periods(result);
+            return result;
         }
 
         internal static List<QuotaSnapshot> Periods(QuotaSnapshot snapshot)
