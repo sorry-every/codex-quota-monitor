@@ -31,8 +31,8 @@ func within(root, dir string) bool {
 	return err == nil && filepath.IsLocal(rel)
 }
 
-func (s *server) list(root string) ([]thread, error) {
-	args := obj{"limit": 100, "archived": false, "modelProviders": []string{}, "sortKey": "updated_at"}
+func (s *server) listRows(root string, args obj) ([]thread, error) {
+	args["limit"], args["archived"], args["modelProviders"] = 100, false, []string{}
 	seen := map[string]bool{}
 	cursors := map[string]bool{}
 	var rows []thread
@@ -184,6 +184,9 @@ func (b *bridge) pageText() string {
 	lines := []string{fmt.Sprintf("**共 %d 个 · 第 %d/%d 页**", n, b.page+1, (n+pageSize-1)/pageSize)}
 	for i := b.page * pageSize; i < min(n, (b.page+1)*pageSize); i++ {
 		r := b.choices[i]
+		if r.Group != "" && (i == b.page*pageSize || r.Group != b.choices[i-1].Group) {
+			lines = append(lines, "**"+r.Group+"**")
+		}
 		mark := ""
 		if r.ID == b.state.ThreadID {
 			mark = " · 当前"

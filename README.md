@@ -134,7 +134,7 @@ CodexQuotaMonitor.exe
 安装程序输出到：
 
 ```text
-release\CodexQuotaMonitor-0.3.21-Setup.exe
+release\CodexQuotaMonitor-0.3.22-Setup.exe
 ```
 
 安装为当前用户目录，不需要管理员权限；卸载入口位于 Windows 的“应用和功能”列表中。
@@ -142,3 +142,9 @@ release\CodexQuotaMonitor-0.3.21-Setup.exe
 ## 开源协议
 
 本项目采用 MIT License，详见 [LICENSE](LICENSE)。
+
+### 飞书会话顺序和占用提示
+
+会话列表按置顶、自定义分组、项目、最近排列。置顶和分组内使用 Codex 保存的顺序，仅显示配置目录内的会话。旧版 Codex 缺少分组接口时回退到时间排序。
+
+原会话空闲但仍被桌面端占用时，可在 5 分钟内点击「复制并继续」，在独立副本里处理刚才的普通问题。副本的后续消息不会写回原会话。发送其他消息或重启应用后确认失效。写入请求不会自动复制执行。

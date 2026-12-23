@@ -14,10 +14,12 @@ import (
 	"time"
 )
 
+var errWriter = errors.New("thread has another writer")
+
 type thread struct {
-	ID, Name, Cwd, Path string
-	UpdatedAt           int64
-	Status              struct{ Type string }
+	ID, Name, Cwd, Path, ProjectID, Group string
+	UpdatedAt                             int64
+	Status                                struct{ Type string }
 }
 type packet struct {
 	ID     any
@@ -97,6 +99,10 @@ func (s *server) call(method string, params obj, result any) error {
 			continue
 		}
 		if len(p.Error) > 0 && string(p.Error) != "null" {
+			var rpc struct{ Message string }
+			if method == "thread/resume" && json.Unmarshal(p.Error, &rpc) == nil && strings.Contains(rpc.Message, "already has an active writer") {
+				return errWriter
+			}
 			return errors.New(method + " failed")
 		}
 		if result == nil {
@@ -157,7 +163,10 @@ func (s *server) open(dir, id string, fork bool) (thread, error) {
 		params["excludeTurns"] = true
 	}
 	err := s.call(method, params, &out)
-	if err != nil || out.Thread.ID == "" || filepath.Clean(out.Thread.Cwd) != dir {
+	if err != nil {
+		return thread{}, err
+	}
+	if out.Thread.ID == "" || (id != "" && !fork && out.Thread.ID != id) || (fork && out.Thread.ID == id) || filepath.Clean(out.Thread.Cwd) != dir {
 		return thread{}, errors.New("thread unavailable")
 	}
 	return out.Thread, nil
