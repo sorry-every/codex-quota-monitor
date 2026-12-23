@@ -28,8 +28,9 @@ type config struct {
 	AllowWrite                         bool
 }
 type state struct {
-	AppID, Owner, Project, ThreadID string
-	Recent                          []string
+	AppID, Owner, Project, ThreadID, ActiveDir string
+	Original                                   bool
+	Recent                                     []string
 }
 type message struct {
 	id, user, text, key, file, name string
@@ -46,6 +47,7 @@ type bridge struct {
 	control          sync.Mutex
 	stop             context.CancelFunc
 	choices          []thread
+	page             int
 	pending, confirm string
 	deadline         time.Time
 }
@@ -82,9 +84,18 @@ func (b *bridge) load() {
 	}
 	if b.state.Project != b.Project {
 		b.state.ThreadID = ""
+		b.state.ActiveDir = ""
+		b.state.Original = false
 	}
 	b.state.AppID = b.AppID
 	b.state.Project = b.Project
+	if within(b.Project, b.state.ActiveDir) {
+		b.Project = b.state.ActiveDir
+	} else if b.state.ActiveDir != "" {
+		b.state.ThreadID = ""
+		b.state.ActiveDir = ""
+		b.state.Original = false
+	}
 	if b.state.Owner == "" {
 		b.pair = code()
 		b.expires = time.Now().Add(10 * time.Minute)
@@ -185,7 +196,7 @@ func (b *bridge) accept(m message) (bool, bool) {
 	return true, newPair
 }
 
-const help = "**飞书私聊已连接**\n\n直接发送问题或单张截图，可以连续追问。\n\n- `/新建` 开始新会话\n- `/会话` 查看本项目最近的会话\n- `/接续 1` 复制对应会话上下文\n- `/额度` 查看当前官方账号额度\n- `/停止` 中止当前任务\n- `/写入 任务描述` 申请一次项目写入，需本机已开启该权限"
+const help = "**飞书私聊已连接**\n\n直接发送问题或单张截图，可以连续追问。\n\n- `/新建` 开始新会话\n- `/会话` 列出项目和子目录会话，支持上一页和下一页\n- 搜索会话 关键词、切换到 会话名、`/绑定 1` 继续原会话\n- 当前会话、查看历史\n- `/接续 1` 复制对应会话上下文\n- `/额度` 查看当前官方账号额度\n- `/停止` 中止当前任务\n- `/写入 任务描述` 申请一次项目写入，需本机已开启该权限"
 
 func (b *bridge) run(ctx context.Context) {
 	for {
@@ -242,12 +253,21 @@ func (b *bridge) handle(ctx context.Context, m message) {
 	}
 	b.pending = ""
 	b.confirm = ""
+	if b.state.Project != "" && !within(b.root(), b.Project) {
+		send("项目目录不可用，请在本机重新选择。")
+		return
+	}
+	op, q := command(text)
+	if write {
+		op = ""
+	}
 	if !write {
 		switch {
 		case text == "/帮助" || text == "/help":
 			send(help)
 			return
-		case text == "/新建":
+		case op == "new":
+			b.state.Original = false
 			b.state.ThreadID = ""
 			b.choices = nil
 			if b.save() != nil {
@@ -266,7 +286,7 @@ func (b *bridge) handle(ctx context.Context, m message) {
 			b.deadline = time.Now().Add(2 * time.Minute)
 			send("**本次任务将允许修改项目文件**\n\n项目　" + filepath.Base(b.Project) + "\n\n两分钟内回复 `/确认 " + b.confirm + "` 授权本次任务。发送其他内容可取消。")
 			return
-		case strings.HasPrefix(text, "/") && text != "/额度" && text != "/会话" && !strings.HasPrefix(text, "/接续 "):
+		case op == "" && strings.HasPrefix(text, "/") && text != "/额度" && text != "/会话" && !strings.HasPrefix(text, "/接续 "):
 			send(help)
 			return
 		}
@@ -292,32 +312,20 @@ func (b *bridge) handle(ctx context.Context, m message) {
 		send(srv.quota())
 		return
 	}
-	if !write && text == "/会话" {
-		b.choices, err = srv.list(b.Project)
-		if err != nil || len(b.choices) == 0 {
-			send("此项目暂无可接续的已命名会话。")
-			return
-		}
-		rows := []string{"**发送 `/接续 序号` 复制会话，不改动原对话。**"}
-		for i, v := range b.choices {
-			rows = append(rows, fmt.Sprintf("%d. %s", i+1, clip(strings.Join(strings.Fields(v.Name), " "), 64)))
-		}
-		title = "项目会话"
-		send(strings.Join(rows, "\n"))
+	if op != "" {
+		title = "会话管理"
+		send(b.manage(srv, op, q))
 		return
 	}
-	fork := !write && strings.HasPrefix(text, "/接续 ")
 	tid := b.state.ThreadID
-	if fork {
-		i, _ := strconv.Atoi(strings.TrimSpace(strings.TrimPrefix(text, "/接续 ")))
-		if i < 1 || i > len(b.choices) {
-			send("请先发送 /会话，再选择列表中的序号。")
+	if b.state.Original && tid != "" {
+		orig, err := srv.checked(tid, b.Project)
+		if err != nil || orig.activity() != "空闲" {
+			send("原会话正在运行或状态未知，未发送。请稍后再试。")
 			return
 		}
-		tid = b.choices[i-1].ID
-		title = b.choices[i-1].Name
 	}
-	t, err := srv.open(b.Project, tid, fork)
+	t, err := srv.open(b.Project, tid, false)
 	if err != nil {
 		send("无法打开会话，请发送 /新建 或在本机检查 Codex 登录状态。")
 		return
@@ -328,10 +336,6 @@ func (b *bridge) handle(ctx context.Context, m message) {
 	b.state.ThreadID = t.ID
 	if b.save() != nil {
 		send("会话保存失败，已停止。")
-		return
-	}
-	if fork {
-		send("已接续上下文。原会话保持不变，可以继续提问。")
 		return
 	}
 	image := ""

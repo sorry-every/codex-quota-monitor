@@ -14,7 +14,11 @@ import (
 	"time"
 )
 
-type thread struct{ ID, Name, Cwd string }
+type thread struct {
+	ID, Name, Cwd, Path string
+	UpdatedAt           int64
+	Status              struct{ Type string }
+}
 type packet struct {
 	ID     any
 	Method string
@@ -100,22 +104,6 @@ func (s *server) call(method string, params obj, result any) error {
 		}
 		return json.Unmarshal(p.Result, result)
 	}
-}
-func (s *server) list(dir string) ([]thread, error) {
-	var result struct{ Data []thread }
-	if err := s.call("thread/list", obj{"cwd": dir, "limit": 25, "archived": false, "modelProviders": []string{}}, &result); err != nil {
-		return nil, err
-	}
-	var rows []thread
-	for _, r := range result.Data {
-		if r.ID != "" && filepath.Clean(r.Cwd) == dir && r.Name != "" {
-			rows = append(rows, r)
-		}
-		if len(rows) == 10 {
-			break
-		}
-	}
-	return rows, nil
 }
 
 type window struct{ UsedPercent, WindowDurationMins, ResetsAt int64 }
