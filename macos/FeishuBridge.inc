@@ -73,7 +73,7 @@
     NSDictionary *d=@{@"AppID":[self.bridgeID.stringValue stringByTrimmingCharactersInSet:ws],
         @"Secret":[self.bridgeKey.stringValue stringByTrimmingCharactersInSet:ws],
         @"Project":self.bridgeProject.stringValue.stringByExpandingTildeInPath.stringByStandardizingPath,
-        @"AllowWrite":@(self.bridgeWrite.state==NSControlStateValueOn)};
+        @"AllowWrite":(self.bridgeWrite.state==NSControlStateValueOn ? @YES : @NO)};
     BOOL dir=NO;
     if (![d[@"AppID"] hasPrefix:@"cli_"]||![d[@"Secret"] length]||![d[@"Project"] isAbsolutePath]||
         ![NSFileManager.defaultManager fileExistsAtPath:d[@"Project"] isDirectory:&dir]||!dir) {
@@ -86,6 +86,8 @@
 - (void)startBridge {
     [self stopBridge];
     NSMutableDictionary *d=[[self readSettings:@"bridge.json"] mutableCopy];
+    // v0.1.8 boxed a C comparison as 0/1. The helper requires JSON true/false.
+    d[@"AllowWrite"]=[d[@"AllowWrite"] boolValue] ? @YES : @NO;
     d[@"Dir"]=[self supportDirectory];
     d[@"Codex"]=NSProcessInfo.processInfo.environment[@"CODEX_QUOTA_CODEX_PATH"] ?: @"/Applications/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex";
     NSMutableData *data=[[NSJSONSerialization dataWithJSONObject:d options:0 error:NULL] mutableCopy];
