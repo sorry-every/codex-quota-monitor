@@ -21,8 +21,9 @@ if [[ "${1:-}" == "--dmg" ]]; then
     trap 'rm -rf "$STAGE"' EXIT
     ditto "$BUILD" "$STAGE/CodexQuotaMonitor.app"
     ln -s /Applications "$STAGE/Applications"
-    hdiutil create -ov -fs HFS+ -format UDZO -volname "Codex Quota Monitor $VERSION" \
+    hdiutil create -size 48m -ov -fs HFS+ -format UDZO -volname "Codex Quota Monitor $VERSION" \
         -srcfolder "$STAGE" "$ROOT/build/CodexQuotaMonitor-$VERSION-universal.dmg"
+    hdiutil verify "$ROOT/build/CodexQuotaMonitor-$VERSION-universal.dmg" >/dev/null
     exit 0
 fi
 if pgrep -x CodexQuotaMonitor >/dev/null; then
