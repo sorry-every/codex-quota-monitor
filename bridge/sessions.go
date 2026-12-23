@@ -71,23 +71,27 @@ func (t thread) activity() string {
 	if t.Status.Type == "active" {
 		return "运行中"
 	}
+	state, _ := t.lifecycle()
+	return state
+}
+func (t thread) lifecycle() (string, string) {
 	f, err := os.Open(t.Path)
 	if err != nil {
-		return "未知"
+		return "未知", ""
 	}
 	defer f.Close()
 	st, err := f.Stat()
 	if err != nil || !st.Mode().IsRegular() {
-		return "未知"
+		return "未知", ""
 	}
 	size := st.Size()
 	start := max(int64(0), size-8<<20)
 	buf := make([]byte, size-start)
 	if _, err = f.ReadAt(buf, start); err != nil {
-		return "未知"
+		return "未知", ""
 	}
 	if len(buf) == 0 || buf[len(buf)-1] != '\n' {
-		return "未知"
+		return "未知", ""
 	}
 	for len(buf) > 0 {
 		end := len(buf) - 1
@@ -99,19 +103,22 @@ func (t thread) activity() string {
 		}
 		var e struct {
 			Type    string
-			Payload struct{ Type string }
+			Payload struct {
+				Type   string
+				TurnID string `json:"turn_id"`
+			}
 		}
 		if json.Unmarshal(line, &e) != nil || e.Type != "event_msg" {
 			continue
 		}
 		switch e.Payload.Type {
 		case "task_started":
-			return "运行中"
+			return "运行中", e.Payload.TurnID
 		case "task_complete", "turn_aborted":
-			return "空闲"
+			return "空闲", ""
 		}
 	}
-	return "未知"
+	return "未知", ""
 }
 func (t thread) label() string {
 	n := strings.Join(strings.Fields(t.Name), " ")

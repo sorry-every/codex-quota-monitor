@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-var actions = map[string]string{"share": "/确认同聊", "sessions": "/会话", "quota": "/额度", "menu": "/", "current": "/当前", "history": "/历史", "new": "/新建", "stop": "/停止", "help": "/帮助", "next": "/下一页", "prev": "/上一页", "retry": "/复制并继续", "bind": "/绑定"}
+var actions = map[string]string{"guideMode": "/默认引导", "queueMode": "/默认排队", "queueOnce": "/改为排队", "mode": "/模式", "share": "/确认同聊", "sessions": "/会话", "quota": "/额度", "menu": "/", "current": "/当前", "history": "/历史", "new": "/新建", "stop": "/停止", "help": "/帮助", "next": "/下一页", "prev": "/上一页", "retry": "/复制并继续", "bind": "/绑定"}
 
 // Feishu sends card callbacks in microseconds and menu events in milliseconds.
 func eventMillis(raw string) (int64, error) {
@@ -34,7 +34,7 @@ func eventMillis(raw string) (int64, error) {
 }
 func (b *bridge) click(h *larkevent.EventHeader, user, key, target string) error {
 	cmd := actions[key]
-	if h == nil || h.AppID != b.AppID || h.EventID == "" || cmd == "" || user == "" || (key == "bind" || key == "retry" || key == "share") != (target != "") {
+	if h == nil || h.AppID != b.AppID || h.EventID == "" || cmd == "" || user == "" || (key == "bind" || key == "retry" || key == "share" || key == "queueOnce") != (target != "") {
 		return errors.New("invalid action")
 	}
 	ms, err := eventMillis(h.CreateTime)
@@ -87,7 +87,7 @@ func row(buttons ...obj) obj {
 	return obj{"tag": "column_set", "columns": cols}
 }
 func menuButtons() []obj {
-	return []obj{row(button("会话列表", "sessions", ""), button("当前会话", "current", "")), row(button("最近回复", "history", ""), button("账号额度", "quota", "")), row(button("新建会话", "new", ""), button("停止任务", "stop", "")), row(button("使用帮助", "help", ""))}
+	return []obj{row(button("会话列表", "sessions", ""), button("当前会话", "current", "")), row(button("最近回复", "history", ""), button("账号额度", "quota", "")), row(button("新建会话", "new", ""), button("停止任务", "stop", "")), row(button("发送方式", "mode", ""), button("使用帮助", "help", ""))}
 }
 func (b *bridge) listButtons(text string) []obj {
 	if !strings.HasPrefix(text, "**共 ") {

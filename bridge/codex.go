@@ -41,6 +41,9 @@ type server struct {
 
 func launch(ctx context.Context, bin, dir string) (*server, error) {
 	cmd := exec.CommandContext(ctx, bin, "app-server", "--stdio", "-c", "notify=[]", "--disable", "apps")
+	return connectServer(cmd, dir)
+}
+func connectServer(cmd *exec.Cmd, dir string) (*server, error) {
 	hide(cmd)
 	cmd.Dir = dir
 	cmd.Env = append(os.Environ(), "CODEX_QUOTA_DISPATCHING=1")

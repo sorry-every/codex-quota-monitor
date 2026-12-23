@@ -50,11 +50,12 @@ func (b *bridge) endShare() {
 	}
 	b.unshare = nil
 	b.shared = ""
+	b.choice = deliveryChoice{}
 	b.offer = retryRequest{}
 }
 func (b *bridge) invite(t thread, m message) (string, obj) {
 	b.offer = retryRequest{thread: t.ID, msg: m, token: code(), expires: time.Now().Add(5 * time.Minute)}
-	note := "开启后，飞书文字将排入此会话，使用桌面权限（可能含完全访问），不再逐条确认写入。该会话的新回复会同步至本私聊。切换、重启或发送 /关闭同聊 即结束同步。"
+	note := "开启后，飞书文字将发往此会话（发送 /模式 可选引导或排队），使用桌面权限（可能含完全访问），不再逐条确认写入。该会话的新回复会同步至本私聊。切换、重启或发送 /关闭同聊 即结束同步。"
 	label := "开启同聊"
 	if m.text != "" {
 		note += "\n\n确认后会发送刚才的问题。"
@@ -80,6 +81,7 @@ func (b *bridge) startShare(ctx context.Context, s *server, t thread, user strin
 	}
 	watch, cancel := context.WithCancel(parent)
 	b.shared = t.ID
+	b.shareCtx = watch
 	b.unshare = cancel
 	go watchDesktop(watch, b.Codex, b.root(), b.client, t, user, seen)
 	return nil

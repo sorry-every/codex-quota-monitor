@@ -134,7 +134,7 @@ CodexQuotaMonitor.exe
 安装程序输出到：
 
 ```text
-release\CodexQuotaMonitor-0.3.23-Setup.exe
+release\CodexQuotaMonitor-0.3.24-Setup.exe
 ```
 
 安装为当前用户目录，不需要管理员权限；卸载入口位于 Windows 的“应用和功能”列表中。
@@ -156,3 +156,17 @@ release\CodexQuotaMonitor-0.3.23-Setup.exe
 同聊期间飞书文字使用桌面原会话的模型、目录和权限，可能包含完全访问，不再逐条请求写入确认。消息经本机 CLI 参数传递，请勿发送密钥。该会话新完成的回复（含从桌面发起的对话）也会同步到已配对私聊。已配置的群通知仍独立工作。
 
 入队只代表提交成功。桌面需保持在线并加载目标会话，忙时依次处理。停止任务和取消排队请在桌面操作，关闭同聊不会撤回已提交的消息。当前同步最终文字回复，每四秒读取最近十二轮，不补发离线期间的回复。图片分析请在普通模式使用。
+
+### 同聊消息的引导和排队
+
+在飞书已配对私聊发送 `/模式` 或点「更多操作 → 发送方式」，可以切换默认引导和默认排队。单条用 `/引导 内容` 或 `/排队 内容`。空闲时走普通桌面队列启动新一轮，运行时默认尝试原生引导。只有持有当前任务的共享服务支持时才会发送原生引导。
+
+使用独立桌面服务时可选配 Codex 钩子。安装应用后，在源码目录运行以下命令，参数替换为实际安装的 FeishuBridge 路径。Windows 使用 python 和 FeishuBridge.exe。
+
+```sh
+python3 bridge/setup_guide.py "$HOME/Applications/CodexQuotaMonitor.app/Contents/MacOS/FeishuBridge"
+```
+
+在 Codex 设置 → Hooks 或 CLI 的 `/hooks` 核对并信任命令末尾为 `FeishuBridge --guide-hook` 的 PostToolUse 和 Stop 两项。老会话可能需要重新加载配置。钩子仅匹配当前主会话、本轮编号和五分钟内的待交付消息。等待期间明文消息暂存在当前用户目录 .codex-quota-monitor/guide 下。钩子在工具执行后补充上下文，或在本轮即将结束时请求继续；无法即时打断已经提交的模型请求。关闭同聊不会撤回已读取的引导。
+
+如没有可用通道，机器人会提示改为排队，不自动补发。需要停用时可在 Hooks 设置禁用这两项并选择默认排队。

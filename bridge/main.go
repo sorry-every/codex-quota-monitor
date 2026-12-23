@@ -28,6 +28,7 @@ type config struct {
 	AllowWrite                         bool
 }
 type state struct {
+	Delivery                                   string
 	AppID, Owner, Project, ThreadID, ActiveDir string
 	Original                                   bool
 	Recent                                     []string
@@ -42,6 +43,8 @@ type retryRequest struct {
 	expires       time.Time
 }
 type bridge struct {
+	choice   deliveryChoice
+	shareCtx context.Context
 	lifetime context.Context
 	shared   string
 	unshare  context.CancelFunc
@@ -206,7 +209,7 @@ func (b *bridge) accept(m message) (bool, bool) {
 	return true, newPair
 }
 
-const help = "**飞书私聊已连接**\n\n直接发送问题或单张截图，可以连续追问。\n\n- /同聊 在桌面原会话排队对话，/关闭同聊 退出。桌面任务需在桌面停止。\n\n- `/新建` 开始新会话\n- `/会话` 列出项目和子目录会话，支持上一页和下一页\n- 搜索会话 关键词、切换到 会话名、`/绑定 1` 继续原会话\n- 当前会话、查看历史\n- `/接续 1` 复制对应会话上下文\n- `/额度` 查看当前官方账号额度\n- `/停止` 中止当前任务\n- `/写入 任务描述` 申请一次项目写入，需本机已开启该权限"
+const help = "**飞书私聊已连接**\n\n直接发送问题或单张截图，可以连续追问。\n\n- /模式 选择默认引导或排队，单次可用 /引导 内容 或 /排队 内容\n\n- /同聊 在桌面原会话排队对话，/关闭同聊 退出。桌面任务需在桌面停止。\n\n- `/新建` 开始新会话\n- `/会话` 列出项目和子目录会话，支持上一页和下一页\n- 搜索会话 关键词、切换到 会话名、`/绑定 1` 继续原会话\n- 当前会话、查看历史\n- `/接续 1` 复制对应会话上下文\n- `/额度` 查看当前官方账号额度\n- `/停止` 中止当前任务\n- `/写入 任务描述` 申请一次项目写入，需本机已开启该权限"
 
 func (b *bridge) run(ctx context.Context) {
 	for {
@@ -288,6 +291,32 @@ func (b *bridge) handle(ctx context.Context, m message) {
 	}
 	if !write {
 		switch {
+		case text == "/模式" || text == "/默认排队" || text == "/默认引导":
+			title = "同聊发送方式"
+			if text != "/模式" {
+				old := b.state.Delivery
+				b.state.Delivery = strings.TrimPrefix(text, "/默认")
+				if b.save() != nil {
+					b.state.Delivery = old
+					send("设置未保存。")
+					return
+				}
+			}
+			buttons = []obj{row(button("默认引导", "guideMode", ""), button("默认排队", "queueMode", ""))}
+			send("当前默认：" + b.mode() + "。空闲时正常发送。忙时用 /引导 内容 补充本轮，或 /排队 内容 等下一轮。")
+			return
+		case text == "/改为排队":
+			if b.shared == "" || !b.choice.valid(b.shared, m.target) {
+				send("本次选择已失效。")
+				return
+			}
+			text = "/排队 " + b.choice.Text
+			b.choice = deliveryChoice{}
+		case strings.HasPrefix(text, "/引导 ") || strings.HasPrefix(text, "/排队 "):
+			if b.shared == "" {
+				send("请先发送 /同聊 并开启同聊。")
+				return
+			}
 		case text == "/关闭同聊":
 			b.endShare()
 			send("同聊已关闭。已排队的消息仍由桌面处理。")
@@ -392,7 +421,7 @@ func (b *bridge) handle(ctx context.Context, m message) {
 			return
 		}
 		if r.msg.text == "" {
-			send("已开启同聊。请保持桌面会话打开。发送 /关闭同聊 可退出。")
+			send("已开启同聊，默认" + b.mode() + "。请保持桌面会话打开。发送 /模式 可切换，/关闭同聊 可退出。")
 			return
 		}
 		text = r.msg.text
@@ -432,7 +461,42 @@ func (b *bridge) handle(ctx context.Context, m message) {
 			return
 		}
 		title = t.label() + " · 同聊"
-		if desktopQueue(ctx, b.Codex, b.Project, tid, text) != nil {
+		mode, body := deliveryMode(text, b.mode())
+		if body == "" {
+			send("请填写消息内容。")
+			return
+		}
+		if mode == "引导" {
+			status, turn := t.lifecycle()
+			if status != "空闲" {
+				if turn != "" {
+					if ok, attempted := steer(ctx, b.Codex, t, turn, body); attempted {
+						if ok {
+							send("已引导当前任务。")
+						} else {
+							send("无法确认本轮是否已接收，请检查桌面。未重复发送。")
+						}
+						return
+					}
+					if srv.guideReady() {
+						file, err := leaveGuide(ctx, guideDir(), t, turn, body)
+						if err == nil {
+							if send("等待本轮工具完成或回复结束前接收引导。") {
+								go monitorGuide(b.shareCtx, b.client, m.user, id, title, file, turn, t)
+							} else {
+								os.Remove(file)
+							}
+							return
+						}
+					}
+				}
+				b.choice = deliveryChoice{body, tid, code(), time.Now().Add(5 * time.Minute)}
+				buttons = []obj{button("这条改为排队", "queueOnce", b.choice.Token)}
+				send("当前无法确认引导通道可用。本条未发送，未自动排队。")
+				return
+			}
+		}
+		if desktopQueue(ctx, b.Codex, b.Project, tid, body) != nil {
 			send("未确认入队。请检查桌面队列和 Codex 版本，避免重复发送。")
 			return
 		}
@@ -594,6 +658,10 @@ func (silentLog) Info(context.Context, ...interface{})  {}
 func (silentLog) Warn(context.Context, ...interface{})  {}
 func (silentLog) Error(context.Context, ...interface{}) {}
 func main() {
+	if len(os.Args) == 2 && os.Args[1] == "--guide-hook" {
+		json.NewEncoder(os.Stdout).Encode(guideOutput(guideDir(), os.Stdin))
+		return
+	}
 	// Configuration arrives on a private pipe. EOF means the desktop parent exited.
 	input := bufio.NewReader(os.Stdin)
 	raw, err := input.ReadBytes('\n')
