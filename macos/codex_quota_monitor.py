@@ -446,7 +446,7 @@ def session_title(event):
     return '【' + (title[:79] + '…' if len(title) > 80 else title or 'Codex') + '】'
 
 
-def card_payload(message, title='【Codex】', keyword=False):
+def card_payload(message, title='【Codex】', keyword=False, image_key=None):
     # Keep model output from triggering Feishu mentions, including @all.
     message = re.sub(r'<(?=/?at\b)', '&#60;', message, flags=re.I).replace('\r\n', '\n')
 
@@ -454,6 +454,9 @@ def card_payload(message, title='【Codex】', keyword=False):
         card = {'schema': '2.0', 'config': {'update_multi': True},
                 'header': {'template': 'blue', 'title': {'tag': 'plain_text', 'content': title}},
                 'body': {'elements': [{'tag': 'markdown', 'content': text}]}}
+        if image_key:
+            card['body']['elements'].append({'tag': 'img', 'img_key': image_key,
+                'alt': {'tag': 'plain_text', 'content': '图片附件'}, 'preview': True})
         if keyword:
             card['header']['subtitle'] = {'tag': 'plain_text', 'content': '【Codex】'}
         return json.dumps({'msg_type': 'interactive', 'card': card}, ensure_ascii=False,
@@ -477,22 +480,96 @@ def card_payload(message, title='【Codex】', keyword=False):
     return encode(prefix + '\n\n…内容已截断，请在 Codex 查看完整回复。')
 
 
-def send_feishu(event, settings, timeout=10):
+def send_feishu(event, settings, timeout=10, image_key=None):
     webhook = settings.get('webhook')
     validate_webhook(webhook)
     last = str(event.get('last-assistant-message') or '')
     message = last if last.strip() else 'Codex 本次任务已结束。'
     title = session_title(event)
-    code = post_card(webhook, card_payload(message, title), timeout)
+    code = post_card(webhook, card_payload(message, title, False, image_key), timeout)
     # 19024 means Feishu explicitly rejected the message. Never retry a timeout.
     if str(code) == '19024' and title != '【Codex】':
-        code = post_card(webhook, card_payload(message, title, True), timeout)
+        code = post_card(webhook, card_payload(message, title, True, image_key), timeout)
     if str(code) == '19024':
         raise NotificationError('飞书关键词不匹配（19024）。请确认机器人允许【Codex】。')
     if str(code) != '0':
         if str(code).isdigit():
             raise NotificationError('飞书拒绝了消息，错误码 ' + str(code)[:10] + '。请检查机器人安全设置。')
         raise NotificationError('飞书未返回成功确认。')
+
+
+def feishu_api(path, data, token='', content_type='application/json'):
+    headers = {'Content-Type': content_type}
+    if token:
+        headers['Authorization'] = 'Bearer ' + token
+    req = urllib.request.Request('https://open.feishu.cn/open-apis/' + path,
+        data=data if isinstance(data, bytes) else json.dumps(data).encode(), headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=45) as resp:
+            result = json.loads(resp.read(1048576))
+    except urllib.error.HTTPError as exc:
+        try:
+            result = json.loads(exc.read(65536))
+        except ValueError:
+            raise exc
+    if result.get('code') != 0:
+        raise NotificationError('飞书附件请求失败，错误码 %s。请检查应用凭据和资源权限。' % result.get('code'))
+    return result
+
+
+def send_attachment(path, target, caption='', thread=''):
+    import uuid
+    support, settings, _ = notification_paths()
+    cfg = read_json(os.path.join(support, 'bridge.json'), {})
+    if not cfg.get('AppID') or not cfg.get('Secret'):
+        raise NotificationError('请先在飞书私聊中配置自建应用。')
+    if target == 'group-image':
+        group = read_json(settings, {})
+        validate_webhook(group.get('webhook'))
+    elif target in ('private-image', 'private-file'):
+        state = read_json(os.path.join(support, 'bridge-state.json'), {})
+        if not state.get('Owner') or state.get('AppID') != cfg['AppID']:
+            raise NotificationError('请先配对飞书私聊账号。')
+    else:
+        raise NotificationError('不支持的发送目标。')
+    image = target.endswith('-image')
+    kind = 'image' if image else 'file'
+    maximum = (10 if image else 30) * 1024 * 1024
+    if not os.path.isfile(path) or os.path.islink(path):
+        raise NotificationError('请选择本机普通文件。')
+    with open(path, 'rb') as f:
+        blob = f.read(maximum)
+    if not blob or len(blob) >= maximum:
+        raise NotificationError('请选择非空、低于 %d MB 的附件。' % (maximum >> 20))
+    name = re.sub(r'[\x00-\x1f"\\]', '_', os.path.basename(path))
+    mime = 'application/octet-stream'
+    if image:
+        mime = next((v for k,v in [(b'\x89PNG\r\n\x1a\n','image/png'),(b'\xff\xd8\xff','image/jpeg'),
+            (b'GIF8','image/gif')] if blob.startswith(k)), None)
+        if blob[:4] == b'RIFF' and blob[8:12] == b'WEBP':
+            mime = 'image/webp'
+        if not mime:
+            raise NotificationError('图片支持 PNG、JPEG、GIF 和 WebP。')
+    token = feishu_api('auth/v3/tenant_access_token/internal',
+        {'app_id': cfg['AppID'], 'app_secret': cfg['Secret']})['tenant_access_token']
+    boundary = uuid.uuid4().hex
+    fields = {'image_type':'message'} if image else {'file_type':'stream','file_name':name}
+    form = ''.join(f'--{boundary}\r\nContent-Disposition: form-data; name="{k}"\r\n\r\n{v}\r\n' for k,v in fields.items())
+    form += f'--{boundary}\r\nContent-Disposition: form-data; name="{kind}"; filename="{name}"\r\nContent-Type: {mime}\r\n\r\n'
+    payload = form.encode() + blob + f'\r\n--{boundary}--\r\n'.encode()
+    key = kind + '_key'
+    resource = feishu_api('im/v1/' + kind + 's', payload, token,
+        'multipart/form-data; boundary=' + boundary)['data'][key]
+    if not resource:
+        raise NotificationError('飞书未返回附件标识。')
+    if target == 'group-image':
+        send_feishu({'thread-id': thread, 'last-assistant-message': caption or '图片附件'},
+                    group, timeout=30, image_key=resource)
+    else:
+        data = {'receive_id':state['Owner'], 'msg_type':kind, 'uuid':uuid.uuid4().hex,
+                'content':json.dumps({key:resource})}
+        if not feishu_api('im/v1/messages?receive_id_type=open_id',data,token)['data'].get('message_id'):
+            raise NotificationError('飞书未确认收到附件。')
 
 
 def post_card(webhook, payload, timeout):
@@ -560,7 +637,9 @@ def dispatch(raw, forward):
 
 def notification_main(args):
     mode = args[0]
-    if mode == '--update-hook':
+    if mode == '--attachment':
+        send_attachment(args[2], args[1], args[3] if len(args)>3 else '', os.getenv('CODEX_THREAD_ID',''))
+    elif mode == '--update-hook':
         update_hook()
     elif mode == '--install-hook':
         install_notify_hook()

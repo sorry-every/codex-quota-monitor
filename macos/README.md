@@ -57,3 +57,9 @@ cd macos
 程序默认查找 `/Applications/ChatGPT.app` 内的 Codex CLI，可通过环境变量 `CODEX_QUOTA_CODEX_PATH` 指定其他路径。Codex 配置默认位于 `~/.codex`，也支持 `CODEX_HOME`。
 
 当前 macOS 版本的刷新间隔为 60 秒，开机自启尚未移植。
+
+## 图片和文件
+
+在主窗口打开“飞书通知”，选择“群通知发图”“私聊发图”或“私聊发文件”。上传需要飞书自建应用的资源权限。群图片使用已保存的 Webhook，私聊附件只发给配对账号。图片支持 PNG、JPEG、GIF、WebP，大小须低于 10 MB。文件大小须低于 30 MB。不会扫描或转发聊天中的任意文件路径。
+
+也可以通过安装包中的通知脚本调用 `--attachment group-image /图片路径 "说明"`、`--attachment private-image /图片路径` 或 `--attachment private-file /文件路径`。从飞书私聊发来的文件保存在项目内独立的 Feishu- 目录中，返回相对路径，不自动执行或解压。

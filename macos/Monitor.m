@@ -224,17 +224,43 @@ static NSInteger periodIndex(NSDictionary *window) {
 }
 - (void)showFeishuSettings:(id)sender {
     if (self.feishuSettings) { [self updateFeishuStatus]; [NSApp activateIgnoringOtherApps:YES]; [self.feishuSettings makeKeyAndOrderFront:nil]; return; }
-    self.feishuSettings=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,470,220) styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
+    self.feishuSettings=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,470,282) styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
     self.feishuSettings.releasedWhenClosed=NO; self.feishuSettings.title=@"飞书任务通知"; [self.feishuSettings center]; NSView *view=self.feishuSettings.contentView;
-    [view addSubview:[self label:@"任务结束后，将最后回复作为一张飞书卡片发送" frame:NSMakeRect(22,174,425,24) size:14]];
+    [view addSubview:[self label:@"任务结束后，将最后回复作为一张飞书卡片发送" frame:NSMakeRect(22,236,425,24) size:14]];
     NSDictionary *settings=[self readSettings:@"feishu-settings.json"];
-    [view addSubview:[self label:@"机器人 Webhook" frame:NSMakeRect(22,136,125,24) size:13]];
-    self.webhook=[[NSSecureTextField alloc] initWithFrame:NSMakeRect(150,134,295,28)]; self.webhook.placeholderString=@"https://open.feishu.cn/open-apis/bot/v2/hook/…"; self.webhook.stringValue=settings[@"webhook"] ?: @""; self.webhook.menu=[self textEditingMenu]; [view addSubview:self.webhook];
-    [view addSubview:[self label:@"Webhook 明文保存在本机，仅当前用户可读写。无需钥匙串密码。" frame:NSMakeRect(22,105,430,20) size:12]];
-    self.feishuStatus=[self label:@"" frame:NSMakeRect(22,66,425,36) size:12]; self.feishuStatus.lineBreakMode=NSLineBreakByWordWrapping; self.feishuStatus.maximumNumberOfLines=2; [view addSubview:self.feishuStatus]; [self updateFeishuStatus];
-    [view addSubview:[self button:@"保存并启用" action:@selector(saveFeishuSettings:) frame:NSMakeRect(180,28,120,32)]];
-    [view addSubview:[self button:@"发送测试" action:@selector(testFeishu:) frame:NSMakeRect(315,28,130,32)]];
+    [view addSubview:[self label:@"机器人 Webhook" frame:NSMakeRect(22,198,125,24) size:13]];
+    self.webhook=[[NSSecureTextField alloc] initWithFrame:NSMakeRect(150,196,295,28)]; self.webhook.placeholderString=@"https://open.feishu.cn/open-apis/bot/v2/hook/…"; self.webhook.stringValue=settings[@"webhook"] ?: @""; self.webhook.menu=[self textEditingMenu]; [view addSubview:self.webhook];
+    [view addSubview:[self label:@"Webhook 明文保存在本机，仅当前用户可读写。无需钥匙串密码。" frame:NSMakeRect(22,167,430,20) size:12]];
+    self.feishuStatus=[self label:@"" frame:NSMakeRect(22,128,425,36) size:12]; self.feishuStatus.lineBreakMode=NSLineBreakByWordWrapping; self.feishuStatus.maximumNumberOfLines=2; [view addSubview:self.feishuStatus]; [self updateFeishuStatus];
+    [view addSubview:[self button:@"保存并启用" action:@selector(saveFeishuSettings:) frame:NSMakeRect(180,90,120,32)]];
+    [view addSubview:[self button:@"发送测试" action:@selector(testFeishu:) frame:NSMakeRect(315,90,130,32)]];
+    NSArray *titles=@[@"群通知发图…",@"私聊发图…",@"私聊发文件…"];
+    for (NSInteger i=0;i<3;i++) {
+        NSButton *button=[self button:titles[i] action:@selector(sendAttachment:) frame:NSMakeRect(18+i*146,25,138,34)];
+        button.tag=i; [view addSubview:button];
+    }
     [NSApp activateIgnoringOtherApps:YES]; [self.feishuSettings makeKeyAndOrderFront:nil];
+}
+- (void)sendAttachment:(NSButton *)sender {
+    NSOpenPanel *panel=[NSOpenPanel openPanel];
+    panel.prompt=sender.tag==0 ? @"发送到已保存的群" : @"发送到配对私聊";
+    panel.message=sender.tag==0 ? @"图片将发送到已保存的群 Webhook，群成员均可查看。" : @"仅发送到已配对的飞书账号。";
+    if (sender.tag!=2) panel.allowedFileTypes=@[@"png",@"jpg",@"jpeg",@"gif",@"webp"];
+    [panel beginSheetModalForWindow:self.feishuSettings completionHandler:^(NSModalResponse r){
+        if (r!=NSModalResponseOK) return;
+        sender.enabled=NO; self.feishuStatus.stringValue=@"正在发送附件…";
+        NSTask *task=[NSTask new]; task.executableURL=[NSURL fileURLWithPath:@"/usr/bin/python3"];
+        task.arguments=@[[self hookScriptPath],@"--attachment",@[@"group-image",@"private-image",@"private-file"][sender.tag],panel.URL.path];
+        NSPipe *output=[NSPipe pipe]; task.standardError=output;
+        dispatch_async(dispatch_get_global_queue(QOS_CLASS_UTILITY,0), ^{
+            NSString *msg=@"附件组件启动失败。";
+            if ([task launchAndReturnError:NULL]) {
+                NSData *data=[output.fileHandleForReading readDataToEndOfFile]; [task waitUntilExit];
+                msg=task.terminationStatus==0 ? @"飞书已确认收到附件。" : [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding];
+            }
+            dispatch_async(dispatch_get_main_queue(),^{ sender.enabled=YES; self.feishuStatus.stringValue=msg ?: @"发送失败。"; });
+        });
+    }];
 }
 - (NSString *)hookScriptPath { return [NSBundle.mainBundle pathForResource:@"codex_quota_monitor" ofType:@"py"]; }
 - (void)saveFeishuSettings:(NSButton *)sender { [self runNotification:sender test:NO]; }

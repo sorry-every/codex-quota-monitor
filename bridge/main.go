@@ -32,8 +32,8 @@ type state struct {
 	Recent                          []string
 }
 type message struct {
-	id, user, text, key string
-	created             int64
+	id, user, text, key, file, name string
+	created                         int64
 }
 type bridge struct {
 	config
@@ -124,6 +124,8 @@ func decode(e *im.P2MessageReceiveV1) (message, bool) {
 	var data struct {
 		Text string
 		Key  string `json:"image_key"`
+		File string `json:"file_key"`
+		Name string `json:"file_name"`
 	}
 	if json.Unmarshal([]byte(value(v.Content)), &data) != nil {
 		return m, false
@@ -131,12 +133,14 @@ func decode(e *im.P2MessageReceiveV1) (message, bool) {
 	switch value(v.MessageType) {
 	case "text":
 		m.text = strings.TrimSpace(data.Text)
+	case "file":
+		m.file, m.name = data.File, data.Name
 	case "image":
 		m.key = data.Key
 	default:
 		return m, false
 	}
-	return m, m.user != "" && m.id != "" && (m.text != "" || m.key != "")
+	return m, m.user != "" && m.id != "" && (m.text != "" || m.key != "" || m.file != "")
 }
 
 // Admission happens before looking up sessions, downloading media or spawning Codex.
@@ -266,6 +270,16 @@ func (b *bridge) handle(ctx context.Context, m message) {
 			send(help)
 			return
 		}
+	}
+	if m.file != "" {
+		title = "文件接收"
+		path, err := b.client.download(ctx, b.Project, m.id, m.file, m.name)
+		if err != nil {
+			send("接收失败。请检查文件资源权限、项目目录和文件大小（低于 30 MB）。")
+			return
+		}
+		send("已保存到当前项目，未执行文件。\n\n`" + path + "`\n\n请在下一条消息中附上此路径和处理要求。")
+		return
 	}
 	srv, err := launch(ctx, b.Codex, b.Project)
 	if err != nil {
