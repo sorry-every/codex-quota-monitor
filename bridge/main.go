@@ -311,6 +311,9 @@ func (b *bridge) handle(ctx context.Context, m message) {
 	}
 	srv, err := launch(ctx, b.Codex, b.Project)
 	if err != nil {
+		if op == "direct" || op == "switch" {
+			title = "未切换 · 保持原绑定"
+		}
 		send("无法启动 Codex，请检查安装、登录和项目目录。")
 		return
 	}
@@ -322,7 +325,12 @@ func (b *bridge) handle(ctx context.Context, m message) {
 	}
 	if op != "" {
 		title = "会话管理"
-		reply := b.manage(srv, op, q)
+		var reply string
+		if op == "direct" || op == "switch" {
+			title, reply = b.switchNotice(srv, op, q)
+		} else {
+			reply = b.manage(srv, op, q)
+		}
 		buttons = b.listButtons(reply)
 		send(reply)
 		return

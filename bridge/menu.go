@@ -36,7 +36,17 @@ func (b *bridge) callbackEvent(_ context.Context, e *callback.CardActionTriggerE
 	v := e.Event.Action.Value
 	key, _ := v["cmd"].(string)
 	target, _ := v["thread"].(string)
-	return r, b.click(e.EventV2Base.Header, e.Event.Operator.OpenID, key, target)
+	err := b.click(e.EventV2Base.Header, e.Event.Operator.OpenID, key, target)
+	if key == "bind" {
+		r.Toast = &callback.Toast{Type: "info", Content: "正在请求切换，请等候私聊确认"}
+		if err != nil {
+			r.Toast = &callback.Toast{Type: "error", Content: "请求未提交，请稍后重试"}
+		}
+	}
+	if key != "bind" {
+		return r, err
+	}
+	return r, nil
 }
 func button(label, key, id string) obj {
 	return obj{"tag": "button", "text": obj{"tag": "plain_text", "content": label}, "type": "default", "behaviors": []obj{{"type": "callback", "value": obj{"cmd": key, "thread": id}}}}

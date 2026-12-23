@@ -279,6 +279,9 @@ func (b *bridge) manage(s *server, op, q string) string {
 	if err != nil {
 		return "会话已变化，请刷新列表。"
 	}
+	if op != "copy" && t.ID == b.state.ThreadID {
+		return "已是当前会话：" + target.label()
+	}
 	if activity := t.activity(); activity != "空闲" {
 		return "「" + t.label() + "」状态为" + activity + "，未切换。请等桌面任务结束后再试。"
 	}
@@ -299,6 +302,9 @@ func (b *bridge) manage(s *server, op, q string) string {
 		return "保存失败，未切换。"
 	}
 	b.Project = t.Cwd
+	if op != "copy" {
+		return target.label()
+	}
 	return "**" + note + " · " + target.label() + "**\n\n项目　" + target.Cwd + "\n\n可以直接继续提问。"
 }
 func (b *bridge) root() string {
@@ -306,4 +312,29 @@ func (b *bridge) root() string {
 		return b.state.Project
 	}
 	return b.Project
+}
+
+func (b *bridge) switchNotice(s *server, op, q string) (string, string) {
+	oldID := b.state.ThreadID
+	previous := "新会话（尚未提问）"
+	if oldID != "" {
+		previous = "原会话（名称暂不可用）"
+		if t, err := s.checked(oldID, b.Project); err == nil {
+			previous = t.label()
+		}
+	}
+	reply := b.manage(s, op, q)
+	return notification(oldID != b.state.ThreadID, previous, reply)
+}
+func notification(changed bool, previous, reply string) (string, string) {
+	switch {
+	case changed:
+		return "✅ 成功切换到 " + reply, "之前　" + previous + "\n\n接下来的消息会发送到此会话。 "
+	case strings.HasPrefix(reply, "已是当前会话"):
+		return "当前会话 · 无需切换", reply
+	case strings.HasPrefix(reply, "**共 "):
+		return "请选择会话 · 尚未切换", reply
+	default:
+		return "未切换 · 保持原绑定", reply + "\n\n当前　" + previous
+	}
 }

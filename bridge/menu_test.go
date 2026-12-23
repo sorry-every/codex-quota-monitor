@@ -18,3 +18,15 @@ func TestButtons(t *testing.T) {
 		}
 	}
 }
+
+func TestSwitchNotice(t *testing.T) {
+	for _, v := range []struct {
+		changed     bool
+		reply, want string
+	}{{true, "新项目", "成功切换到 新项目"}, {false, "保存失败", "保持原绑定"}, {false, "已是当前会话：项目", "无需切换"}, {false, "**共 2", "请选择"}} {
+		title, body := notification(v.changed, "旧项目", v.reply)
+		if !strings.Contains(title, v.want) || !strings.Contains(title+body, v.reply) {
+			t.Fatal(title)
+		}
+	}
+}

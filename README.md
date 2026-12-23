@@ -134,7 +134,7 @@ CodexQuotaMonitor.exe
 安装程序输出到：
 
 ```text
-release\CodexQuotaMonitor-0.3.19-Setup.exe
+release\CodexQuotaMonitor-0.3.20-Setup.exe
 ```
 
 安装为当前用户目录，不需要管理员权限；卸载入口位于 Windows 的“应用和功能”列表中。
