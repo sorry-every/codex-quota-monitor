@@ -75,7 +75,9 @@ internal static class QuotaSelectionTests
             try
             {
                 pathField.SetValue(null, System.IO.Path.GetFullPath("release/test-settings-" + Guid.NewGuid().ToString("N") + ".json"));
+                StartupSettings.SaveAccountsVisible(true);
                 StartupSettings.SaveQuotaMode("weekly");
+                Check(StartupSettings.ReadAccountsVisible(), "Account list setting persists");
                 typeof(MainForm).GetMethod("ChangeRefreshInterval", flags).Invoke(form, new object[] { 120 });
                 Check(timer.Interval == 120000 && timer.Enabled, "Interval change restarts timer");
                 Check(interval.Value == 120 && StartupSettings.ReadRefreshSeconds() == 120, "Interval control and persistence");
@@ -87,6 +89,7 @@ internal static class QuotaSelectionTests
             Check(selector.Bottom <= selector.Parent.ClientSize.Height, "Selector within settings card");
             foreach (System.Windows.Forms.Control control in selector.Parent.Controls)
                 if (control != selector) Check(!control.Bounds.IntersectsWith(selector.Bounds), "Selector overlaps " + control.Text);
+            CCSwitchTests.Run(form);
             var bucket = new Dictionary<string, object> { { "primary", Window(80, 300) }, { "secondary", Window(40, 10080) } };
             var sample = new QuotaSnapshot { Windows = bucket, Email = "demo@example.com", Plan = "plus" };
             typeof(MainForm).GetMethod("ApplySnapshot", flags).Invoke(form, new object[] { CodexDataService.SelectSnapshot(sample, "weekly") });

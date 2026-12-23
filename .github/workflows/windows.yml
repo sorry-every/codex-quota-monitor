@@ -15,6 +15,11 @@ jobs:
           ./build.ps1
           ./tests/run.ps1
           ./tests/FeishuHookIntegration.ps1
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Windows-preview
+          path: release/windows-tray.png
+          retention-days: 3
       - name: Build installer
         run: ./installer/build-installer.ps1
       - name: Verify installation, startup and system version
