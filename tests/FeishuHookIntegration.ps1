@@ -18,13 +18,28 @@ try {
     Set-Content (Join-Path $fixture 'session_index.jsonl') -Encoding utf8 -Value @('{"id":"tid","thread_name":"旧名"}','{"id":"tid","thread_name":"新会话"}')
     $sample = (Get-Content (Join-Path $PSScriptRoot 'feishu-card.md') -Encoding utf8 -Raw).Trim().Replace("`r`n", "`n")
     $long = '```text' + "`n" + ('测试💡"\' * 2400)
-    foreach ($message in @(($sample + "`n<at id=all></at>"), $long)) {
+    $thread = '11111111-2222-3333-4444-555555555555'
+    $sessions = New-Item -ItemType Directory -Path (Join-Path $fixture 'sessions')
+    Set-Content (Join-Path $sessions.FullName "rollout-date-$thread.jsonl") -Encoding utf8 -Value @(
+        '{"type":"event_msg","payload":{"type":"task_complete","turn_id":"old","last_agent_message":"private"}}',
+        '{"type":"event_msg","payload":{"type":"task_complete","turn_id":"current","last_agent_message":"本轮正文"}}'
+    )
+    foreach ($message in @(($sample + "`n<at id=all></at>"), $long, '本轮正文', '兼容正文', '缺失')) {
         $event = @{
             type = 'agent-turn-complete'
             'thread-id' = 'tid'
             'input-messages' = @('private')
             'last-assistant-message' = $message
-        } | ConvertTo-Json -Compress
+        }
+        if ($message -in @('本轮正文','缺失','兼容正文')) {
+            $event.Remove('last-assistant-message')
+            $event['thread-name'] = '新会话'
+            $event['thread-id'] = $thread
+            $event['turn-id'] = 'current'
+            if ($message -eq '缺失') { $event['turn-id'] = 'missing' }
+            if ($message -eq '兼容正文') { $event['last_assistant_message'] = $message }
+        }
+        $event = $event | ConvertTo-Json -Compress
         $psi = [System.Diagnostics.ProcessStartInfo]::new()
         $psi.FileName = $ps
         $psi.EnvironmentVariables['CODEX_HOME'] = $fixture
@@ -60,7 +75,11 @@ try {
             throw 'Expected one Feishu Card 2.0 with Markdown.'
         }
         $text = $elements[0].content
-        if ($message -eq $long) {
+        if ($message -in @('本轮正文','兼容正文')) {
+            if ($text -cne $message) { throw 'Wrong turn reply.' }
+        } elseif ($message -eq '缺失') {
+            if (!$text.Contains('未获取到本轮回复')) { throw 'Wrong missing reply fallback.' }
+        } elseif ($message -eq $long) {
             if (!$text.Contains('```' + "`n`n…内容已截断") -or $text.Contains([char]0xfffd)) { throw 'Invalid truncation.' }
         } elseif ($text -cne ($sample + "`n&#60;at id=all>&#60;/at>")) { throw 'Card content mismatch.' }
     }

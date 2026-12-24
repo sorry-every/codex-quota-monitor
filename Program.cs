@@ -15,9 +15,9 @@ using System.Threading.Tasks;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
-[assembly: System.Reflection.AssemblyVersion("0.3.24.0")]
-[assembly: System.Reflection.AssemblyFileVersion("0.3.24.0")]
-[assembly: System.Reflection.AssemblyInformationalVersion("0.3.24")]
+[assembly: System.Reflection.AssemblyVersion("0.3.25.0")]
+[assembly: System.Reflection.AssemblyFileVersion("0.3.25.0")]
+[assembly: System.Reflection.AssemblyInformationalVersion("0.3.25")]
 [assembly: System.Reflection.AssemblyProduct("Codex Quota Monitor")]
 
 namespace CodexQuotaMonitor

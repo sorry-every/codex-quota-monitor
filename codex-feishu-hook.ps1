@@ -46,6 +46,40 @@ function Get-SessionTitle {
     return "【$name】"
 }
 
+function Get-TurnReply {
+    param($Data)
+    foreach ($field in @('last-assistant-message','last_assistant_message')) {
+        $value = $Data.$field
+        if ($value -is [string] -and ![string]::IsNullOrWhiteSpace($value)) { return $value }
+    }
+    $thread = $Data.'thread-id'
+    if (!$thread) { $thread = $Data.thread_id }
+    $turn = $Data.'turn-id'
+    if (!$turn) { $turn = $Data.turn_id }
+    if ($thread -notmatch '^[0-9a-f-]{36}$' -or !$turn) { return }
+    $root = $env:CODEX_HOME
+    if (!$root) { $root = Join-Path $env:USERPROFILE '.codex' }
+    try {
+        $files = @(Get-ChildItem -LiteralPath (Join-Path $root 'sessions') -Recurse -File -Filter "rollout-*-$thread.jsonl")
+        if ($files.Count -ne 1) { return }
+        foreach ($delay in @(0,300,700)) {
+            if ($delay) { Start-Sleep -Milliseconds $delay }
+            $lines = Get-Content -LiteralPath $files[0].FullName -Tail 48 -Encoding UTF8
+            foreach ($line in $lines) {
+                if (!$line.Contains('task_complete') -or !$line.Contains([string]$turn)) { continue }
+                try { $record = $line | ConvertFrom-Json } catch { continue }
+                $item = $record.payload
+                if ($record.type -ceq 'event_msg' -and $item.type -ceq 'task_complete' -and
+                    $item.turn_id -ceq $turn -and $item.last_agent_message -is [string] -and
+                    ![string]::IsNullOrWhiteSpace($item.last_agent_message)) {
+                    Write-HookLog 'Using matching turn completion.'
+                    return $item.last_agent_message
+                }
+            }
+        }
+    } catch { Write-HookLog 'Could not read matching turn completion.' }
+}
+
 function ConvertTo-CardJson {
     param([string]$Text)
     $header = @{ template = 'blue'; title = @{ tag = 'plain_text'; content = $script:cardTitle } }
@@ -125,9 +159,10 @@ try {
         throw "Webhook is empty."
     }
 
-    $lastMessage = [string]$event.'last-assistant-message'
+    $lastMessage = Get-TurnReply $event
     if ([string]::IsNullOrWhiteSpace($lastMessage)) {
-        $lastMessage = "Codex 本次任务已结束。"
+        Write-HookLog 'Missing final reply.'
+        $lastMessage = "Codex 本次任务已结束，未获取到本轮回复，请在桌面端查看。"
     }
 
     $script:cardTitle = Get-SessionTitle $event
