@@ -14,7 +14,7 @@ static NSInteger periodIndex(NSDictionary *window) {
 @property NSWindow *bridgeWindow;
 @property NSTask *bridgeProcess;
 @property NSPipe *bridgeInput;
-@property NSTextField *bridgeID,*bridgeProject,*bridgeStatus;
+@property NSTextField *bridgeID,*bridgeProject,*bridgeExtraProject,*bridgeStatus;
 @property NSSecureTextField *bridgeKey;
 @property NSButton *bridgeWrite;
 @property NSString *bridgeMessage;

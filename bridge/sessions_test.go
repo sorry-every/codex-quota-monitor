@@ -34,3 +34,41 @@ func TestSessionSelection(t *testing.T) {
 		}
 	}
 }
+
+func TestAdditionalProjectScope(t *testing.T) {
+	dir := t.TempDir()
+	primary := filepath.Join(dir, "Codex")
+	extra := primary + "Migrated"
+	active := filepath.Join(extra, "chat")
+	other := primary + "Other"
+	for _, d := range []string{primary, active, other} {
+		if err := os.MkdirAll(d, 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg := config{Project: primary, ExtraProject: extra, Dir: dir, AppID: "cli_test"}
+	b := bridge{config: cfg}
+	b.load()
+	if !validProject(extra) || !b.roots().contains(primary) || !b.roots().contains(active) || b.roots().contains(other) || b.roots().contains(dir) {
+		t.Fatal("project boundaries")
+	}
+	if link := filepath.Join(extra, "link"); os.Symlink(other, link) == nil && b.roots().contains(link) {
+		t.Fatal("symlink escaped")
+	}
+	b.state.ActiveDir = active
+	b.state.ThreadID = "migrated"
+	if err := b.save(); err != nil {
+		t.Fatal(err)
+	}
+	restored := bridge{config: cfg}
+	restored.load()
+	if restored.Project != active || !restored.roots().contains(primary) || restored.state.ThreadID != "migrated" {
+		t.Fatal("lost binding")
+	}
+	cfg.ExtraProject = ""
+	removed := bridge{config: cfg}
+	removed.load()
+	if removed.Project != primary || removed.state.ThreadID != "" || removed.roots().contains(active) {
+		t.Fatal("removed project still accessible")
+	}
+}

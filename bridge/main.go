@@ -24,8 +24,8 @@ import (
 )
 
 type config struct {
-	AppID, Secret, Project, Codex, Dir string
-	AllowWrite                         bool
+	AppID, Secret, Project, ExtraProject, Codex, Dir string
+	AllowWrite                                       bool
 }
 type state struct {
 	Delivery                                   string
@@ -102,7 +102,7 @@ func (b *bridge) load() {
 	}
 	b.state.AppID = b.AppID
 	b.state.Project = b.Project
-	if within(b.Project, b.state.ActiveDir) {
+	if b.roots().contains(b.state.ActiveDir) {
 		b.Project = b.state.ActiveDir
 	} else if b.state.ActiveDir != "" {
 		b.state.ThreadID = ""
@@ -281,7 +281,7 @@ func (b *bridge) handle(ctx context.Context, m message) {
 	}
 	b.pending = ""
 	b.confirm = ""
-	if b.state.Project != "" && !within(b.root(), b.Project) {
+	if b.state.Project != "" && !b.roots().contains(b.Project) {
 		send("项目目录不可用，请在本机重新选择。")
 		return
 	}
@@ -671,9 +671,7 @@ func main() {
 		return
 	}
 	c.Project = filepath.Clean(c.Project)
-	st, err := os.Stat(c.Project)
-	home, _ := os.UserHomeDir()
-	if err != nil || !st.IsDir() || c.Project == home || filepath.Dir(c.Project) == c.Project {
+	if !validProject(c.Project) || (c.ExtraProject != "" && !validProject(c.ExtraProject)) {
 		status("请选择具体的项目文件夹。")
 		return
 	}

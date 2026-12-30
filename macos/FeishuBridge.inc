@@ -2,31 +2,34 @@
 - (void)showBridge:(id)sender {
     if (!self.bridgeWindow) {
         NSDictionary *d=[self readSettings:@"bridge.json"];
-        self.bridgeWindow=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,548,364)
+        self.bridgeWindow=[[NSWindow alloc] initWithContentRect:NSMakeRect(0,0,548,402)
             styleMask:NSWindowStyleMaskTitled|NSWindowStyleMaskClosable backing:NSBackingStoreBuffered defer:NO];
         self.bridgeWindow.releasedWhenClosed=NO;
         self.bridgeWindow.title=@"飞书私聊";
         [self.bridgeWindow center];
         NSView *view=self.bridgeWindow.contentView;
-        NSTextField *title=[self label:@"连接飞书应用机器人" frame:NSMakeRect(24,310,470,28) size:18];
+        NSTextField *title=[self label:@"连接飞书应用机器人" frame:NSMakeRect(24,348,470,28) size:18];
         title.font=[NSFont boldSystemFontOfSize:18]; [view addSubview:title];
-        [view addSubview:[self label:@"仅接受已配对账号的私聊。应用密钥保存在本机当前用户目录。" frame:NSMakeRect(24,282,504,22) size:12]];
-        self.bridgeID=[self textField:NSMakeRect(130,240,390,26) placeholder:@"cli_…"];
-        self.bridgeKey=[[NSSecureTextField alloc] initWithFrame:NSMakeRect(130,202,390,26)];
+        [view addSubview:[self label:@"仅接受已配对账号的私聊。应用密钥保存在本机当前用户目录。" frame:NSMakeRect(24,320,504,22) size:12]];
+        self.bridgeID=[self textField:NSMakeRect(130,278,390,26) placeholder:@"cli_…"];
+        self.bridgeKey=[[NSSecureTextField alloc] initWithFrame:NSMakeRect(130,240,390,26)];
         self.bridgeKey.placeholderString=@"自建应用的 App Secret";
-        self.bridgeProject=[self textField:NSMakeRect(130,164,310,26) placeholder:@"选择 Codex 项目目录"];
+        self.bridgeProject=[self textField:NSMakeRect(130,202,310,26) placeholder:@"选择 Codex 项目目录"];
+        self.bridgeExtraProject=[self textField:NSMakeRect(130,164,310,26) placeholder:@"可选，留空可移除"];
+        self.bridgeExtraProject.stringValue=d[@"ExtraProject"] ?: @"";
         self.bridgeID.stringValue=d[@"AppID"] ?: @"";
         self.bridgeKey.stringValue=d[@"Secret"] ?: @"";
         self.bridgeProject.stringValue=d[@"Project"] ?: @"";
-        NSArray *labels=@[@"App ID",@"App Secret",@"项目目录"];
+        NSArray *labels=@[@"App ID",@"App Secret",@"项目目录",@"附加目录"];
         NSInteger i=0;
-        for (NSTextField *f in @[self.bridgeID,self.bridgeKey,self.bridgeProject]) {
+        for (NSTextField *f in @[self.bridgeID,self.bridgeKey,self.bridgeProject,self.bridgeExtraProject]) {
             f.menu=[self textEditingMenu];
             f.accessibilityLabel=labels[i];
             [view addSubview:[self label:labels[i++] frame:NSMakeRect(24,f.frame.origin.y,102,23) size:13]];
             [view addSubview:f];
         }
-        [view addSubview:[self button:@"选择…" action:@selector(chooseProject:) frame:NSMakeRect(445,161,80,32)]];
+        [view addSubview:[self button:@"选择…" action:@selector(chooseProject:) frame:NSMakeRect(445,199,80,32)]];
+        [view addSubview:[self button:@"选择…" action:@selector(chooseExtraProject:) frame:NSMakeRect(445,161,80,32)]];
         self.bridgeWrite=[NSButton checkboxWithTitle:@"允许申请写入及同聊（同聊沿用桌面权限）" target:nil action:NULL];
         self.bridgeWrite.frame=NSMakeRect(130,128,390,25);
         self.bridgeWrite.state=[d[@"AllowWrite"] boolValue]?NSControlStateValueOn:NSControlStateValueOff;
@@ -41,9 +44,15 @@
     [NSApp activateIgnoringOtherApps:YES]; [self.bridgeWindow makeKeyAndOrderFront:nil];
 }
 - (void)chooseProject:(id)sender {
+    [self pickProject:self.bridgeProject];
+}
+- (void)chooseExtraProject:(id)sender {
+    [self pickProject:self.bridgeExtraProject];
+}
+- (void)pickProject:(NSTextField *)field {
     NSOpenPanel *panel=[NSOpenPanel openPanel]; panel.canChooseDirectories=YES; panel.canChooseFiles=NO;
     [panel beginSheetModalForWindow:self.bridgeWindow completionHandler:^(NSModalResponse r){
-        if (r==NSModalResponseOK) self.bridgeProject.stringValue=panel.URL.path;
+        if (r==NSModalResponseOK) field.stringValue=panel.URL.path;
     }];
 }
 - (void)bridgeNote:(NSString *)text {
@@ -70,7 +79,15 @@
 }
 - (void)connect:(id)sender {
     NSCharacterSet *ws=NSCharacterSet.whitespaceAndNewlineCharacterSet;
-    NSDictionary *d=@{@"AppID":[self.bridgeID.stringValue stringByTrimmingCharactersInSet:ws],
+    NSString *extra=[self.bridgeExtraProject.stringValue stringByTrimmingCharactersInSet:ws];
+    BOOL extraDir=NO;
+    if (extra.length) {
+        extra=extra.stringByExpandingTildeInPath.stringByStandardizingPath;
+        if (!extra.isAbsolutePath || ![NSFileManager.defaultManager fileExistsAtPath:extra isDirectory:&extraDir] || !extraDir) {
+            [self bridgeNote:@"附加目录无效，请重新选择或清空。"]; return;
+        }
+    }
+    NSDictionary *d=@{@"ExtraProject":extra,@"AppID":[self.bridgeID.stringValue stringByTrimmingCharactersInSet:ws],
         @"Secret":[self.bridgeKey.stringValue stringByTrimmingCharactersInSet:ws],
         @"Project":self.bridgeProject.stringValue.stringByExpandingTildeInPath.stringByStandardizingPath,
         @"AllowWrite":(self.bridgeWrite.state==NSControlStateValueOn ? @YES : @NO)};

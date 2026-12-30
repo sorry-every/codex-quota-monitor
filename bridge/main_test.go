@@ -70,7 +70,7 @@ func TestLiveList(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer s.close()
-	rows, err := s.list(dir)
+	rows, err := s.list(projectRoots{dir})
 	if err != nil {
 		t.Fatal(err)
 	}

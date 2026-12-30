@@ -83,10 +83,10 @@ func (b *bridge) startShare(ctx context.Context, s *server, t thread, user strin
 	b.shared = t.ID
 	b.shareCtx = watch
 	b.unshare = cancel
-	go watchDesktop(watch, b.Codex, b.root(), b.client, t, user, seen)
+	go watchDesktop(watch, b.Codex, b.roots(), b.client, t, user, seen)
 	return nil
 }
-func watchDesktop(ctx context.Context, bin, root string, client *api, t thread, user string, seen map[string]bool) {
+func watchDesktop(ctx context.Context, bin string, roots projectRoots, client *api, t thread, user string, seen map[string]bool) {
 	ticker := time.NewTicker(4 * time.Second)
 	defer ticker.Stop()
 	var s *server
@@ -101,7 +101,7 @@ func watchDesktop(ctx context.Context, bin, root string, client *api, t thread, 
 			return
 		case <-ticker.C:
 		}
-		if !within(root, t.Cwd) {
+		if !roots.contains(t.Cwd) {
 			return
 		}
 		var err error

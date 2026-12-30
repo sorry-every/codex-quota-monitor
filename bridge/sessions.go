@@ -15,6 +15,42 @@ import (
 
 const pageSize = 8
 
+type projectRoots []string
+
+func validProject(path string) bool {
+	if !filepath.IsAbs(path) {
+		return false
+	}
+	real, err := filepath.EvalSymlinks(path)
+	if err != nil || filepath.Dir(real) == real {
+		return false
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return false
+	}
+	st, err := os.Stat(real)
+	h, e := os.Stat(home)
+	return err == nil && e == nil && st.IsDir() && !os.SameFile(st, h)
+}
+
+func (b *bridge) roots() projectRoots {
+	roots := projectRoots{b.root()}
+	if b.ExtraProject != "" {
+		roots = append(roots, b.ExtraProject)
+	}
+	return roots
+}
+
+func (roots projectRoots) contains(dir string) bool {
+	for _, root := range roots {
+		if within(root, dir) {
+			return true
+		}
+	}
+	return false
+}
+
 func within(root, dir string) bool {
 	if !filepath.IsAbs(dir) {
 		return false
@@ -31,7 +67,7 @@ func within(root, dir string) bool {
 	return err == nil && filepath.IsLocal(rel)
 }
 
-func (s *server) listRows(root string, args obj) ([]thread, error) {
+func (s *server) listRows(roots projectRoots, args obj) ([]thread, error) {
 	args["limit"], args["archived"], args["modelProviders"] = 100, false, []string{}
 	seen := map[string]bool{}
 	cursors := map[string]bool{}
@@ -49,7 +85,7 @@ func (s *server) listRows(root string, args obj) ([]thread, error) {
 				continue
 			}
 			seen[r.ID] = true
-			if within(root, r.Cwd) {
+			if roots.contains(r.Cwd) {
 				rows = append(rows, r)
 			}
 		}
@@ -252,7 +288,7 @@ func (b *bridge) manage(s *server, op, q string) string {
 	}
 	var target thread
 	if op == "direct" {
-		rows, err := s.list(b.root())
+		rows, err := s.list(b.roots())
 		if err != nil {
 			return "读取失败，请重试。"
 		}
@@ -271,7 +307,7 @@ func (b *bridge) manage(s *server, op, q string) string {
 		}
 		target = b.choices[i-1]
 	} else {
-		rows, err := s.list(b.root())
+		rows, err := s.list(b.roots())
 		if err != nil {
 			return "获取会话列表失败。"
 		}
@@ -282,7 +318,7 @@ func (b *bridge) manage(s *server, op, q string) string {
 		}
 		target = b.choices[0]
 	}
-	if !within(b.root(), target.Cwd) {
+	if !b.roots().contains(target.Cwd) {
 		return "项目已移动或超出允许范围。"
 	}
 	t, err := s.checked(target.ID, target.Cwd)

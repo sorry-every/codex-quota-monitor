@@ -2,7 +2,7 @@ package main
 
 import "strings"
 
-func (s *server) list(root string) ([]thread, error) {
+func (s *server) list(roots projectRoots) ([]thread, error) {
 	var sections struct{ Data []struct{ ID, Name string } }
 	var result []thread
 	seen := map[string]bool{}
@@ -22,7 +22,7 @@ func (s *server) list(root string) ([]thread, error) {
 				if strings.EqualFold(sec.Name, "Pinned") != pin {
 					continue
 				}
-				rows, err := s.listRows(root, obj{"sortKey": "section_position", "sortDirection": "asc", "sectionId": sec.ID})
+				rows, err := s.listRows(roots, obj{"sortKey": "section_position", "sortDirection": "asc", "sectionId": sec.ID})
 				if err != nil {
 					continue
 				}
@@ -34,9 +34,9 @@ func (s *server) list(root string) ([]thread, error) {
 			}
 		}
 	}
-	rows, err := s.listRows(root, obj{"sortKey": "recency_at"})
+	rows, err := s.listRows(roots, obj{"sortKey": "recency_at"})
 	if err != nil {
-		rows, err = s.listRows(root, obj{"sortKey": "updated_at"})
+		rows, err = s.listRows(roots, obj{"sortKey": "updated_at"})
 	}
 	if err != nil {
 		return nil, err
